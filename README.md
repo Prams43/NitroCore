@@ -15,7 +15,7 @@ Fokus 100% pada engine emulator (bukan placebo debloat Windows), tanpa DLL injec
 Banyak "booster emulator" hanya menjalankan tweak Windows umum atau bahkan menyuntikkan DLL untuk mengalikan angka counter FPS secara palsu (misalnya 100 FPS asli ditampilkan jadi 200 FPS). **ShotBoost tidak melakukan itu.**
 
 ShotBoost langsung mengoptimalkan 4 lapisan asli MSI App Player:
-1. **SurfaceFlinger & Engine Config (`bluestacks.conf`):** Membuka batas 240 FPS secara nyata (`300 / 360 / 480 / 999 FPS`), mematikan `Image Detection (IMGD)`, `mem_dedup`, iklan/telemetry host, dan logging verbose `Player.log`.
+1. **SurfaceFlinger & Engine Config (`bluestacks.conf`):** Menghapus batas slider 240 FPS bawaan emulator (`bst.max_fps` di SurfaceFlinger bisa diset ke `300 / 360 / 480 / 999`), mematikan `Image Detection (IMGD)`, `mem_dedup`, iklan/telemetry host, dan logging verbose `Player.log`. *(Catatan jujur: fitur ini hanya melepas batas cap 240 FPS dari sisi emulator, misalnya saat di lobby/menu ringan atau di PC desktop kencang. FPS asli di dalam match tetap bergantung pada kekuatan single-core CPU dan arsitektur ARM game, bukan otomatis jadi 300+ FPS di semua PC.)*
 2. **Penjadwalan CPU Hybrid (P-Core Pinning):** Mendeteksi otomatis P-Core vs E-Core (Intel Gen 12/13/14) lewat Win32 `GetLogicalProcessorInformationEx` dan mengunci `HD-Player.exe` khusus di P-Core (`0x0FFF`) + `High Priority` agar vCPU tidak pernah loncat ke E-Core.
 3. **Hypervisor VirtualBox (`BstkVMMgr.exe`):** Menurunkan latensi VM-Exit dengan menonaktifkan `SpecCtrl` & `IBPB-on-VM-Entry`, mengaktifkan `Paravirt KVM`, serta mengunci preferensi GPU dedicated (RTX) khusus `HD-Player.exe`.
 4. **Android Guest Debloat & Kernel Tuning (via `HD-Adb.exe` resmi):** Menonaktifkan permanen (100% reversible) 17 bloatware Android + AppOps background silencer untuk Play Store/Chrome, plus tuning sysctl kernel Linux Android.
@@ -53,7 +53,7 @@ Diukur langsung dari timestamp asli **Android SurfaceFlinger (`frameReadyTime`, 
    - **Telemetry Pulse:** Grafik live yang bisa diganti antara `CPU / RAM` dan `Real FPS` SurfaceFlinger.
    - **Pipeline 6 Nodes:** Status real-time target emulator, cap FPS, P-Core affinity, VM hypervisor, Android guest, dan RTX GPU.
 2. **FPS & Engine:**
-   - Buka cap >240 FPS (`144 / 240 / 300 / 360 / 480 / 999`) + opsi **Auto-Guard**.
+   - Hapus batas slider 240 FPS emulator (`144 / 240 / 300 / 360 / 480 / 999` di `bluestacks.conf` + live `bst.max_fps`, hasil in-game tetap mengikuti kemampuan CPU) + opsi **Auto-Guard**.
    - Toggle `bluestacks.conf`: matikan IMGD (manual keymap), `mem_dedup`, bloat host, logging verbose, gamepad polling, plus pilihan `vCPU`, `RAM`, `Renderer (vlcn / gl)`, dan `ASTC Decode`.
    - Auto-backup `backups/bluestacks.conf.ORIGINAL.bak` sebelum perubahan pertama.
 3. **CPU & VM Core:**
