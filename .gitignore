@@ -1,0 +1,15 @@
+# NEVER upload personal backups (contains Gmail addresses & machine IDs from bluestacks.conf!)
+backups/
+*.bak
+
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+build/
+build_tmp/
+dist/
+*.spec
+*.log
+
+# Upload ShotBoost.exe via GitHub Releases instead of git commits
+*.exe
