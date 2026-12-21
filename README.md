@@ -1,82 +1,89 @@
 # ShotBoost
 
-**Console optimasi khusus MSI App Player (BlueStacks 5 OEM) untuk Windows.**  
-Fokus 100% pada engine emulator (bukan placebo debloat Windows), tanpa DLL injection, tanpa fake FPS multiplier, dan **aman untuk akun Free Fire**.
+**Console optimasi dan diagnostik untuk MSI App Player (BlueStacks 5 OEM) di Windows.**  
+Fokus pada konfigurasi engine emulator, penjadwalan proses `HD-Player.exe`, flag VM VirtualBox, dan pembersihan background Android guest (bukan skrip debloat Windows menyeluruh, tanpa DLL injection, dan tanpa fake FPS multiplier).
 
 ![Version](https://img.shields.io/badge/version-2.0.0-38BDF8?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1E293B?style=flat-square)
-![Safety](https://img.shields.io/badge/Free%20Fire-Anti--Cheat%20Safe-10B981?style=flat-square)
+![Method](https://img.shields.io/badge/Method-No%20DLL%20Injection-10B981?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square)
 
 ---
 
-## Kenapa ShotBoost?
+## Apa yang Dilakukan ShotBoost?
 
-Banyak "booster emulator" hanya menjalankan tweak Windows umum atau bahkan menyuntikkan DLL untuk mengalikan angka counter FPS secara palsu (misalnya 100 FPS asli ditampilkan jadi 200 FPS). **ShotBoost tidak melakukan itu.**
+Alih-alih menjalankan tweak Windows umum atau menyuntikkan DLL untuk mengalikan angka counter FPS secara palsu, ShotBoost hanya mengubah pengaturan di 4 lapisan emulator:
 
-ShotBoost langsung mengoptimalkan 4 lapisan asli MSI App Player:
-1. **SurfaceFlinger & Engine Config (`bluestacks.conf`):** Menghapus batas slider 240 FPS bawaan emulator (`bst.max_fps` di SurfaceFlinger bisa diset ke `300 / 360 / 480 / 999`), mematikan `Image Detection (IMGD)`, `mem_dedup`, iklan/telemetry host, dan logging verbose `Player.log`. *(Catatan jujur: fitur ini hanya melepas batas cap 240 FPS dari sisi emulator, misalnya saat di lobby/menu ringan atau di PC desktop kencang. FPS asli di dalam match tetap bergantung pada kekuatan single-core CPU dan arsitektur ARM game, bukan otomatis jadi 300+ FPS di semua PC.)*
-2. **Penjadwalan CPU Hybrid (P-Core Pinning):** Mendeteksi otomatis P-Core vs E-Core (Intel Gen 12/13/14) lewat Win32 `GetLogicalProcessorInformationEx` dan mengunci `HD-Player.exe` khusus di P-Core (`0x0FFF`) + `High Priority` agar vCPU tidak pernah loncat ke E-Core.
-3. **Hypervisor VirtualBox (`BstkVMMgr.exe`):** Menurunkan latensi VM-Exit dengan menonaktifkan `SpecCtrl` & `IBPB-on-VM-Entry`, mengaktifkan `Paravirt KVM`, serta mengunci preferensi GPU dedicated (RTX) khusus `HD-Player.exe`.
-4. **Android Guest Debloat & Kernel Tuning (via `HD-Adb.exe` resmi):** Menonaktifkan permanen (100% reversible) 17 bloatware Android + AppOps background silencer untuk Play Store/Chrome, plus tuning sysctl kernel Linux Android.
-
----
-
-## Jaminan Keamanan Free Fire (Anti-Cheat Safe)
-
-- **0 DLL Injection, 0 Hook, 0 Baca/Tulis Memory Game**
-- **0 Modifikasi APK, OBB, atau file `com.dts.freefireth` / `com.dts.freefiremax`**
-- **0 Aplikasi atau Daemon Diinstal ke Android** (murni memakai `HD-Adb.exe` bawaan resmi MSI App Player)
-- **Free Fire, Google Play Services (`gms`/`gsf`), dan Play Store masuk daftar terlindungi**
-- **Boleh ditutup total** setelah boost sebelum mulai match (0 proses tambahan berjalan saat main)
+1. **Konfigurasi Engine & Cap FPS (`bluestacks.conf` + `bst.max_fps`):**
+   - Mengubah batas slider 240 FPS bawaan MSI App Player di `bluestacks.conf` dan property `bst.max_fps` Android (pilihan `144 / 240 / 300 / 360 / 480 / 999`).
+   - Mematikan overhead internal emulator yang tidak dipakai pemain keymap manual: `Image Detection (IMGD)`, `mem_dedup`, iklan/BlueStacksX/Discord/telemetry host, gamepad polling, serta mengurangi logging `Player.log` ke error saja (`*:E`).
+2. **Penjadwalan Proses `HD-Player.exe` (Win32 API Standar):**
+   - Mendeteksi P-Core vs E-Core pada CPU Intel Hybrid lewat `GetLogicalProcessorInformationEx`, lalu mengatur `SetProcessAffinityMask` (P-Core only `0x0FFF`) dan `SetPriorityClass` khusus untuk `HD-Player.exe`.
+   - Opsi `1ms Timer Resolution` (`timeBeginPeriod(1)`) selama aplikasi terbuka, dan pengaturan `DirectX\UserGpuPreferences` khusus untuk `HD-Player.exe` agar memakai GPU dedicated.
+3. **Pengaturan VM VirtualBox (`BstkVMMgr.exe`):**
+   - Menonaktifkan `SpecCtrl` dan `IBPB-on-VM-Entry` (dengan backup `Pie64.bstk.ORIGINAL.bak`), serta opsi `Paravirt KVM`.
+   - Catatan: MSI App Player terkadang mereset flag `SpecCtrl` jika di-restart manual, sehingga fitur **`Smart Launch`** menerapkannya ulang tepat sebelum boot.
+4. **Pembersihan Android Guest & Kernel Tuning (via `HD-Adb.exe` resmi):**
+   - Menonaktifkan sementara/permanen (dapat dikembalikan kapan saja lewat **`Restore App`**) 17 aplikasi bloatware Android non-esensial (seperti Gmail, Calendar/Contacts Sync, Play Games, Now.gg Billing, Print Spooler, Traceur) serta membatasi background wakeup Play Store/Chrome lewat `appops`.
+   - Menyesuaikan parameter OS/kernel Android (`swappiness`, `dirty_ratio`, `vfs_cache_pressure`, `sched_rt_runtime_us`, `debug.sf.latch_unsignaled`, animasi UI Android `0.0x`).
 
 ---
 
-## Hasil Benchmark Nyata (Before vs After)
+## Batasan Jujur (Apa yang TIDAK Bisa Dilakukan ShotBoost)
 
-Diukur langsung dari timestamp asli **Android SurfaceFlinger (`frameReadyTime`, read-only)** pada laptop HP Victus 16 (Intel Core i7-12700H + RTX 3060 Laptop, Free Fire `armeabi-v7a`, MSI App Player 5 `Pie64`):
+Supaya ekspektasi realistis dan tidak terasa clickbait:
+- **Tidak otomatis membuat in-game menjadi 240 atau 300+ FPS.** Melepas cap 240 FPS hanya menghilangkan limit dari sisi emulator (biasanya terlihat di menu/lobby ringan atau pada PC desktop dengan single-core CPU sangat cepat). FPS asli di dalam match tetap dibatasi oleh kemampuan single-core CPU dan arsitektur game.
+- **Tidak bisa mengubah game ARM (`armeabi-v7a` / `arm64-v8a`) menjadi native `x86`.** Translasi ARM tetap dilakukan oleh Houdini (`libnb.so`) bawaan emulator.
+- **Tidak bisa memperbaiki thermal throttling fisik.** Jika laptop kepanasan (suhu CPU >= 85°C dan clock turun jauh dari boost normalnya), pembersihan kipas dan repaste tetap jauh lebih berpengaruh dibanding optimasi software apa pun.
+- **Tidak ada manipulasi angka FPS.** Grafik Live FPS membaca langsung timestamp `frameReadyTime` milik Android SurfaceFlinger secara read-only.
 
-| Metrik (Real SurfaceFlinger) | BEFORE (Stock MSI) | AFTER (ShotBoost) | Peningkatan Nyata |
+---
+
+## Prinsip Keamanan & Transparansi
+
+- **0 DLL Injection, 0 Hook, 0 Baca/Tulis Memory Game.**
+- **0 Modifikasi APK, OBB, atau data game (`com.dts.freefireth` / `com.dts.freefiremax`).**
+- **0 Aplikasi atau Daemon Diinstal ke Android** (hanya memanggil `HD-Adb.exe` bawaan MSI App Player).
+- Free Fire, Google Play Services (`gms`/`gsf`), dan Play Store tidak pernah dihapus atau dinonaktifkan.
+- `ShotBoost.exe` boleh ditutup total sebelum mulai match agar tidak ada proses tambahan yang berjalan.
+- *Disclaimer:* Beberapa fitur live (`bst.max_fps`, tuning kernel, dan debloat permanen) memanfaatkan **Root Access** bawaan MSI App Player. Karena kebijakan anti-cheat game sepenuhnya wewenang developer game dan dapat berubah sewaktu-waktu, segala risiko penggunaan tetap menjadi tanggung jawab pengguna.
+
+---
+
+## Contoh Hasil Pengujian (Before vs After)
+
+Contoh pengukuran pada satu perangkat uji: **HP Victus 16** (Intel Core i7-12700H + RTX 3060 Laptop, Free Fire `armeabi-v7a`, MSI App Player 5 `Pie64`), dibaca langsung dari timestamp `frameReadyTime` Android SurfaceFlinger selama 60 detik:
+
+| Metrik (SurfaceFlinger Read-Only) | BEFORE (Stock MSI) | AFTER (ShotBoost) | Selisih pada Perangkat Uji |
 |---|---:|---:|---:|
-| **AVG FPS (Real)** | **98 FPS** | **120 FPS** | **+22 FPS (+22.4%)** |
-| **1% LOW FPS (Anti-Drop)** | **36 FPS** | **45 FPS** | **+9 FPS (+25.0%)** |
-| **Frame Time** | **10.2 ms** | **8.3 ms** | **-1.9 ms (-18.6% lebih cepat)** |
-| **Active FPS Cap** | **240 FPS** | **360 FPS** | **Unlocked (>240 FPS)** |
+| **AVG FPS** | 98 FPS | 120 FPS | +22 FPS (+22.4%) |
+| **1% LOW FPS** | 36 FPS | 45 FPS | +9 FPS (+25.0%) |
+| **Frame Time** | 10.2 ms | 8.3 ms | -1.9 ms |
+| **Cap `bst.max_fps`** | 240 | 360 | Limit slider dilepas |
+
+*Catatan: Hasil di setiap komputer pasti berbeda tergantung spesifikasi CPU, suhu/thermal throttling, jumlah background app awal, versi emulator, dan skenario in-game. Angka di atas adalah dokumentasi satu perangkat uji, bukan jaminan kenaikan yang sama di semua PC.*
 
 ---
 
-## Fitur Utama per Halaman
+## Fitur per Halaman
 
-1. **Overview:**
-   - Tombol cepat **`Boost Engine`**, **`Smart Launch`**, dan **`Restore All`** (1 klik kembali ke stock).
-   - **System & Thermal Ring Gauge:** Menampilkan beban CPU, clock (GHz), suhu CPU (°C) secara live (otomatis berubah merah jika thermal throttling >= 85°C), dan penggunaan RAM.
-   - **Telemetry Pulse:** Grafik live yang bisa diganti antara `CPU / RAM` dan `Real FPS` SurfaceFlinger.
-   - **Pipeline 6 Nodes:** Status real-time target emulator, cap FPS, P-Core affinity, VM hypervisor, Android guest, dan RTX GPU.
-2. **FPS & Engine:**
-   - Hapus batas slider 240 FPS emulator (`144 / 240 / 300 / 360 / 480 / 999` di `bluestacks.conf` + live `bst.max_fps`, hasil in-game tetap mengikuti kemampuan CPU) + opsi **Auto-Guard**.
-   - Toggle `bluestacks.conf`: matikan IMGD (manual keymap), `mem_dedup`, bloat host, logging verbose, gamepad polling, plus pilihan `vCPU`, `RAM`, `Renderer (vlcn / gl)`, dan `ASTC Decode`.
-   - Auto-backup `backups/bluestacks.conf.ORIGINAL.bak` sebelum perubahan pertama.
-3. **CPU & VM Core:**
-   - Peta visual **P-Core vs E-Core** yang menunjukkan core mana yang sedang terkunci.
-   - Pinning `HD-Player.exe` + `1ms Timer Resolution`.
-   - Deep VirtualBox Hypervisor (`SpecCtrl OFF`, `Paravirt KVM`, `Restore VM Backup`) dan shortcut **NVIDIA Control Panel**.
-4. **Android Guest:**
-   - Detektor ABI Free Fire / Free Fire MAX (`armeabi-v7a`, `arm64-v8a`, `x86`).
-   - Tombol **`Bersihkan Bloat + Tune Kernel`**, **`Deep Debloat Permanen (17 App)`**, dan **`Restore 17 App Android`**.
-5. **Live FPS & Log:**
-   - Pembaca FPS asli dari SurfaceFlinger (`AVG FPS`, `1% LOW`, `Frame Time ms`, `Active Cap`) tanpa pengali palsu + Activity Log transparan.
+1. **Overview:** Tombol **`Boost Engine`**, **`Smart Launch`**, **`Restore All`**, Ring Gauge **System & Thermal** (CPU %, clock GHz, suhu °C, RAM), **Telemetry Pulse** (`CPU / RAM` dan `Real FPS`), serta ringkasan **Pipeline 6 Nodes**.
+2. **FPS & Engine:** Pengaturan target `max_fps` (`144` sampai `999`), Auto-Guard, toggle `bluestacks.conf`, pilihan `vCPU` / `RAM` / `Renderer` / `ASTC`, serta backup/restore otomatis (`backups/bluestacks.conf.ORIGINAL.bak`).
+3. **CPU & VM Core:** Peta visual P-Core vs E-Core, pinning `HD-Player.exe`, `1ms Timer Resolution`, patch VirtualBox VM (`SpecCtrl OFF`, backup `Pie64.bstk.ORIGINAL.bak`), dan shortcut NVIDIA Control Panel.
+4. **Android Guest:** Detektor ABI Free Fire / Free Fire MAX, pembersih bloat + kernel tuning, **Deep Debloat Permanen (17 App)**, dan **Restore 17 App Android**.
+5. **Live FPS & Log:** Monitor FPS read-only SurfaceFlinger (`AVG FPS`, `1% LOW`, `Frame Time ms`, `Active Cap`) dan Activity Log lengkap.
 
 ---
 
 ## Cara Download & Install
 
-### Opsi 1: Langsung Pakai `ShotBoost.exe` (Paling Mudah)
-1. Buka halaman **[Releases](https://github.com/Prams43/ShotBoost/releases)** di repository ini.
-2. Download **`ShotBoost.exe`** versi terbaru.
-3. Taruh di folder mana saja (misalnya `D:\ShotBoost\`), lalu double-click **`ShotBoost.exe`**. *(Folder `backups/` otomatis dibuat di sebelah file `.exe`.)*
+### Opsi 1: Pakai `ShotBoost.exe` (Standalone)
+1. Buka halaman **[Releases](https://github.com/Prams43/ShotBoost/releases)**.
+2. Download **`ShotBoost.exe`**.
+3. Simpan di folder pilihan kamu (misalnya `D:\ShotBoost\`) lalu double-click **`ShotBoost.exe`**. Folder `backups/` otomatis dibuat di sebelah file `.exe`.
 
 ### Opsi 2: Jalankan dari Source Code Python
-Pastikan sudah menginstall **Python 3.10+** (beserta `tkinter`):
+Membutuhkan **Python 3.10+** (dengan `tkinter`):
 ```powershell
 git clone https://github.com/Prams43/ShotBoost.git
 cd ShotBoost
@@ -94,54 +101,50 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name ShotBoost 
 
 ## Prasyarat di MSI App Player
 
-Sebelum mulai, pastikan 2 opsi ini aktif di MSI App Player kamu:
 1. **Settings > Advanced > Android Debug Bridge (ADB):** **ON**
-2. **Root Access** pada instance (misalnya `Pie64`): **ON** (dibutuhkan untuk mengubah live `bst.max_fps`, tuning kernel Linux Android, dan Deep Debloat permanen).
+2. **Root Access** pada instance (misalnya `Pie64`): **ON** *(opsional, tetapi diperlukan untuk live `bst.max_fps`, tuning kernel Linux Android, dan Deep Debloat permanen)*.
 
 ---
 
 ## Langkah-Langkah Pemakaian
 
-### A. Pemakaian Pertama Kali (Cukup Sekali)
-1. Buka **MSI App Player** sampai masuk layar Home Android.
-2. Buka **`ShotBoost.exe`** dan pastikan status di pojok kanan atas berwarna hijau (`HD-Player PID ... | ADB ROOT`).
-3. Masuk tab **Android Guest** -> klik **`Deep Debloat Permanen (17 App)`** -> pilih **Yes**.
-4. Masuk tab **FPS & Engine**:
-   - Pilih Target FPS **`300`** atau **`360`**.
-   - Setting rekomendasi untuk GPU NVIDIA RTX + Intel Hybrid 6 P-Core: `vCPU = 6`, `RAM = 8192`, `Renderer = vlcn`, `ASTC = disabled`, semua 5 toggle **ON**.
+### A. Pemakaian Pertama Kali
+1. Buka **MSI App Player** sampai masuk Home Android.
+2. Buka **`ShotBoost.exe`** dan pastikan status pojok kanan atas terbaca terhubung (`HD-Player PID ... | ADB ROOT`).
+3. Tab **Android Guest** -> klik **`Deep Debloat Permanen (17 App)`** -> pilih **Yes**.
+4. Tab **FPS & Engine**:
+   - Pilih Target FPS (disarankan **`300`** atau **`360`** agar lobby tidak melonjak terlalu tinggi dan memanaskan CPU).
+   - Contoh setelan stabil untuk GPU NVIDIA RTX + CPU 6 P-Core: `vCPU = 6`, `RAM = 8192`, `Renderer = vlcn`, `ASTC = disabled`, semua 5 toggle **ON**.
    - Klik **`Simpan Config (Auto-Backup)`**.
-5. Masuk tab **CPU & VM Core** -> klik **`Patch VM Hypervisor`** (`SpecCtrl=OFF`) -> pilih **Yes**. MSI App Player akan restart otomatis.
-6. Setelah MSI App Player masuk Home Android lagi, buka tab **Overview** -> klik **`Boost Engine`** -> tunggu sampai selesai -> **tutup `ShotBoost.exe`** dan langsung main!
+5. Tab **CPU & VM Core** -> klik **`Patch VM Hypervisor`** -> pilih **Yes** (MSI App Player akan restart otomatis).
+6. Setelah masuk Home Android, buka tab **Overview** -> klik **`Boost Engine`** -> tunggu selesai -> **tutup `ShotBoost.exe`** lalu mulai main.
 
-### B. Pemakaian Harian (Cuma 1 Klik!)
-Kamu tidak perlu membuka MSI App Player manual lalu mengklik banyak menu lagi:
-- **Lewat GUI:** Buka `ShotBoost.exe` -> di tab **Overview** klik **`Smart Launch`** -> tunggu ~10 detik sampai selesai -> tutup `ShotBoost.exe` dan langsung main.
-- **Lewat Batch Launcher (jika pakai source):** Double-click **`Play_MSI_Boosted.bat`**, otomatis menjalankan MSI App Player + menerapkan semua boost lalu menutup dirinya sendiri.
+### B. Pemakaian Harian
+- **Lewat GUI:** Buka `ShotBoost.exe` -> tab **Overview** -> klik **`Smart Launch`** -> tunggu selesai -> tutup `ShotBoost.exe` dan langsung main.
+- **Lewat Batch Launcher (jika pakai source):** Double-click **`Play_MSI_Boosted.bat`** (otomatis menjalankan MSI App Player, menerapkan boost live, lalu menutup sendiri).
 
-### C. Setting Tambahan NVIDIA Control Panel (Disarankan untuk GPU NVIDIA)
+### C. Pengaturan Tambahan NVIDIA Control Panel (Untuk GPU NVIDIA)
 Di **NVIDIA Control Panel > Manage 3D Settings > Program Settings > Add `HD-Player.exe`**:
 - **Power management mode:** `Prefer maximum performance`
 - **Threaded optimization:** `On`
 - **Vertical sync:** `Off`
-- **Low Latency Mode:** `Off` *(jangan pakai Ultra, karena pada emulator bisa memicu drop ke 60 FPS)*
+- **Low Latency Mode:** `Off` *(mode Ultra pada emulator sering menurunkan FPS ke ~60)*
 
-### D. Cara Mengembalikan Semua Setting ke Bawaan Pabrik (Restore 100% Stock)
-1. Pastikan **MSI App Player sedang menyala** (agar 17 app Android bisa diaktifkan kembali lewat ADB).
-2. Buka **`ShotBoost.exe`** -> di tab **Overview** klik **`Restore All`** -> pilih **Yes**.
-3. Seluruh 17 aplikasi Android, aturan AppOps, animasi `1.0x`, `bluestacks.conf`, `Pie64.bstk`, dan registry GPU Preference akan kembali 100% seperti semula.
+### D. Mengembalikan Semua Pengaturan ke Default (Stock)
+1. Pastikan **MSI App Player sedang menyala** (agar ADB dapat mengaktifkan kembali 17 paket Android).
+2. Buka **`ShotBoost.exe`** -> tab **Overview** -> klik **`Restore All`** -> pilih **Yes**.
+3. Semua paket Android, aturan AppOps, animasi `1.0x`, `bluestacks.conf`, `Pie64.bstk`, dan registry GPU Preference akan dikembalikan ke kondisi semula.
 
 ---
 
-## Troubleshooting & Catatan Penting
+## Catatan Troubleshooting
 
-- **Kenapa di GPU NVIDIA RTX `ASTC Decode` harus `disabled`?**  
-  GPU desktop/laptop NVIDIA tidak memiliki decoder hardware ASTC khusus (fitur itu untuk GPU mobile). Memilih `hardware` di RTX justru memicu fallback/stall dan membuat FPS anjlok.
-- **Jangan klik Save di menu Settings > Performance > FPS bawaan MSI App Player** setelah unlock >240 FPS, karena slider bawaan MSI hanya mentok di 240 dan akan menimpa balik `max_fps`. Jika kepencet, cukup klik **`Unlock FPS`** lagi di ShotBoost.
-- **Kenapa FPS masih ketahan walau GPU santai (<20%)?**  
-  Game Android ARM (`armeabi-v7a` / `arm64-v8a`) di emulator sangat bergantung pada **kecepatan single-core CPU**. Cek Ring Gauge di halaman **Overview**: jika suhu CPU sudah >= 85°C dan clock turun di bawah 3.0 GHz, artinya laptop sedang mengalami **thermal throttling fisik** (perlu bersihkan kipas / repaste / aktifkan mode kipas Max).
+- **GPU NVIDIA RTX + `ASTC Decode`:** Gunakan **`disabled`**. GPU desktop/laptop NVIDIA tidak memiliki decoder hardware ASTC khusus, sehingga opsi `hardware` dapat memicu stutter/drop FPS.
+- **Jangan klik Save di menu Settings > Performance > FPS bawaan MSI App Player** setelah mengubah `max_fps` di atas 240, karena slider bawaan MSI hanya sampai 240 dan akan menimpa balik nilai config.
+- **Suhu CPU tinggi di Ring Gauge Overview (>= 85°C):** Jika clock CPU turun di bawah 3.0 GHz saat main, berarti laptop terkena thermal throttling fisik; prioritaskan mode kipas Max, sirkulasi udara bawah laptop, atau pembersihan kipas/repaste.
 
 ---
 
 ## Lisensi
 
-Proyek ini dirilis dengan lisensi [MIT](LICENSE). Tidak berafiliasi dengan MSI, BlueStacks, maupun Garena.
+Dirilis di bawah lisensi [MIT](LICENSE). Proyek independen, tidak berafiliasi dengan MSI, BlueStacks, maupun Garena.
