@@ -75,7 +75,7 @@ def smart_launch(instance: str = "Pie64", target_fps: int = 300) -> int:
         time.sleep(2.0)
         return 0
     else:
-        print("[!] Timeout menunggu ADB, coba buka ShotBoost setelah Android selesai boot.")
+        print("[!] Timeout menunggu ADB, coba buka NitroCore setelah Android selesai boot.")
         time.sleep(3.0)
         return 2
 

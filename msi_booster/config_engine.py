@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Tuple
 
 
 def get_app_base_dir() -> Path:
-    """Returns persistent directory next to ShotBoost.exe when frozen, or repo root in dev."""
+    """Returns persistent directory next to NitroCore.exe when frozen, or repo root in dev."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
