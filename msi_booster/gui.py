@@ -967,13 +967,13 @@ class NitroCoreApp:
             font=self.typo.caption_bold,
         ).pack(side="left")
 
-        # Middle Card: Quick Guest Resolution Switcher (wm size)
+        # Middle Card: Display Resolution (Framebuffer Safe via bluestacks.conf)
         res_c = FinexCard(page, bg=BG_SURFACE, border=BORDER_DEFAULT, parent_bg=BG_APP, radius=RADIUS_LG, padx=20, pady=18)
         res_c.pack(fill="x", pady=(0, 14))
         rh = self._section_title(
             res_c.body,
-            "Quick Guest Resolution (wm size)",
-            "Ubah resolusi render internal Android untuk meringankan GPU/SurfaceFlinger (1-klik reset)",
+            "Display Resolution (Framebuffer Safe)",
+            "Ubah fb_width/fb_height asli di bluestacks.conf + restart MSI agar layar tetap 16:9 & keymap akurat",
         )
         self.lbl_and_res = tk.Label(rh, text="Resolusi aktif: memindai...", bg=BG_SURFACE, fg=CYAN_400, font=self.typo.mono_xs)
         self.lbl_and_res.pack(side="right", anchor="n")
@@ -982,23 +982,35 @@ class NitroCoreApp:
         res_row.pack(fill="x")
         SegmentedControl(
             res_row,
-            options=[("stock", "Stock (Reset)"), ("1080p", "1080p"), ("900p", "900p"), ("720p", "720p")],
+            options=[("stock", "Stock (Asli)"), ("1080p", "1080p"), ("900p", "900p"), ("720p", "720p")],
             variable=self.var_guest_res,
             parent_bg=BG_SURFACE,
             font=self.typo.mono_xs,
             padx=12,
             pady=5,
-        ).pack(side="left", padx=(0, 12))
+        ).pack(side="left", padx=(0, 10))
         FinexPillButton(
             res_row,
-            text="Terapkan Resolusi",
+            text="Terapkan & Restart MSI",
             command=self._action_apply_resolution,
             icons=self.icons,
-            icon="check",
+            icon="refresh",
             variant="white",
             parent_bg=BG_SURFACE,
             height=34,
-            padx=18,
+            padx=16,
+            font=self.typo.caption_bold,
+        ).pack(side="left", padx=(0, 8))
+        FinexPillButton(
+            res_row,
+            text="Fix Layar Kotak",
+            command=self._action_fix_wm_override,
+            icons=self.icons,
+            icon="rotate-ccw",
+            variant="dark",
+            parent_bg=BG_SURFACE,
+            height=34,
+            padx=14,
             font=self.typo.caption_bold,
         ).pack(side="left")
 
@@ -1313,10 +1325,11 @@ class NitroCoreApp:
                     text=f"Bloatware berjalan: {bloat.bloat_count} proses ({bloat.bloat_ram_mb:.0f} MB RAM)"
                 )
 
-            if guest_res:
-                self.lbl_and_res.configure(text=f"Resolusi aktif: {guest_res}")
+            fb_w, fb_h, fb_dpi = self.cfg.get_instance_resolution(inst.name) if inst else (1920, 1080, 240)
+            if guest_res and "(override)" in guest_res:
+                self.lbl_and_res.configure(text=f"FB {fb_w}x{fb_h} | WARN wm override: {guest_res}", fg=WARNING)
             else:
-                self.lbl_and_res.configure(text="Resolusi aktif: ADB belum tersambung")
+                self.lbl_and_res.configure(text=f"Framebuffer: {fb_w}x{fb_h} ({fb_dpi} DPI)", fg=CYAN_400)
 
             if abi_val:
                 abi_txt = f"Free Fire {ver_val or ''} | ABI: {abi_val}"
@@ -1586,12 +1599,32 @@ class NitroCoreApp:
 
         self._run_bg(_work)
 
+    def _action_fix_wm_override(self) -> None:
+        def _work():
+            ok, msg = self.adb.reset_wm_overrides()
+            self._log(msg, "ok" if ok else "warn")
+            self._refresh_status()
+
+        self._run_bg(_work)
+
     def _action_apply_resolution(self) -> None:
         preset = self.var_guest_res.get()
+        inst = self.active_instance.name if self.active_instance else "Pie64"
 
         def _work():
-            ok, msg = self.adb.set_guest_resolution(preset)
-            self._log(msg, "ok" if ok else "warn")
+            updates, label = self.cfg.build_resolution_update_map(inst, preset)
+            if not updates:
+                self._log(label, "err")
+                return
+            self._log(f"Mengubah framebuffer {inst} ke {label} (reset wm + restart MSI)...", "info")
+            if self.adb.connect()[0]:
+                self.adb.reset_wm_overrides()
+            self.vm.stop_emulator_cleanly()
+            time.sleep(1.5)
+            self.cfg.apply_updates(updates, backup_tag="resolution")
+            self._log(f"Framebuffer bluestacks.conf disimpan: {label}.", "ok")
+            ok_l, msg_l = self.vm.launch_emulator(inst)
+            self._log(f"Launch MSI: {msg_l}", "ok" if ok_l else "err")
             self._refresh_status()
 
         self._run_bg(_work)

@@ -441,29 +441,21 @@ class AdbEngine:
                 return ln.split(":", 1)[1].strip() + " (stock)"
         return None
 
-    def set_guest_resolution(self, preset: str) -> Tuple[bool, str]:
-        """Changes internal Android render resolution via official wm size (1-click reversible)."""
+    def reset_wm_overrides(self) -> Tuple[bool, str]:
+        """Clears any Android wm size/density overrides that can cause square/cropped display."""
         ok, msg = self.connect()
         if not ok:
             return False, f"ADB gagal: {msg}"
-        presets = {
-            "stock": None,
-            "1080p": "1920x1080",
-            "900p": "1600x900",
-            "720p": "1280x720",
-        }
-        if preset not in presets:
-            return False, f"Preset resolusi tidak dikenal: {preset}"
-        target = presets[preset]
-        if target is None:
-            rc, _, err = self.root_shell("wm size reset && wm density reset", timeout=6.0)
-            if rc == 0:
-                return True, "Resolusi Android dikembalikan ke bawaan (wm size reset)."
-            return False, f"Gagal reset resolusi: {err}"
-        rc, _, err = self.root_shell(f"wm size {target}", timeout=6.0)
+        rc, _, err = self.root_shell("wm size reset; wm density reset", timeout=6.0)
+        if rc != 0:
+            rc, _, err = self.shell("wm size reset; wm density reset", timeout=6.0)
         if rc == 0:
-            return True, f"Resolusi render Android diubah ke {target} ({preset})."
-        return False, f"Gagal mengubah resolusi: {err}"
+            return True, "Override wm size/density dibersihkan (layar normal kembali)."
+        return False, f"Gagal reset wm size: {err}"
+
+    def set_guest_resolution(self, preset: str) -> Tuple[bool, str]:
+        """Compatibility helper: only resets wm overrides (real scaling uses bluestacks.conf fb_width/fb_height)."""
+        return self.reset_wm_overrides()
 
     def find_active_surface_layer(self) -> Optional[str]:
         """Finds the currently active game/app SurfaceView layer (read-only)."""

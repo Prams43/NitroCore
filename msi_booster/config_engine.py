@@ -267,3 +267,59 @@ class BlueStacksConfig:
             updates[pfx + "astc_decoding_mode"] = astc_mode
 
         return updates
+
+    def get_instance_resolution(self, instance: str) -> Tuple[int, int, int]:
+        """Returns (fb_width, fb_height, dpi) configured for the instance."""
+        pfx = f"bst.instance.{instance}."
+        return (
+            self.get_int(pfx + "fb_width", 1920),
+            self.get_int(pfx + "fb_height", 1080),
+            self.get_int(pfx + "dpi", 240),
+        )
+
+    def get_original_resolution(self, instance: str) -> Optional[Tuple[int, int, int]]:
+        """Reads original (fb_width, fb_height, dpi) from ORIGINAL backup if present."""
+        orig = self.backup_dir / "bluestacks.conf.ORIGINAL.bak"
+        if not orig.exists():
+            return None
+        data: Dict[str, str] = {}
+        for line in orig.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = self.LINE_RE.match(line.strip())
+            if m:
+                data[m.group(1)] = m.group(2)
+        pfx = f"bst.instance.{instance}."
+        try:
+            w = int(data[pfx + "fb_width"])
+            h = int(data[pfx + "fb_height"])
+            d = int(data.get(pfx + "dpi", "240"))
+            return (w, h, d)
+        except (KeyError, ValueError):
+            return None
+
+    def build_resolution_update_map(self, instance: str, preset: str) -> Tuple[Optional[Dict[str, str]], str]:
+        """Builds safe bluestacks.conf framebuffer updates (keeps 16:9 & keymap aligned)."""
+        presets: Dict[str, Tuple[int, int, int]] = {
+            "1080p": (1920, 1080, 240),
+            "900p": (1600, 900, 240),
+            "720p": (1280, 720, 240),
+        }
+        pfx = f"bst.instance.{instance}."
+        if preset == "stock":
+            orig = self.get_original_resolution(instance)
+            if not orig:
+                w, h, d = 1920, 1080, 240
+                label = "1920x1080 (default)"
+            else:
+                w, h, d = orig
+                label = f"{w}x{h} (backup original)"
+        elif preset in presets:
+            w, h, d = presets[preset]
+            label = f"{w}x{h} ({preset})"
+        else:
+            return None, f"Preset resolusi tidak dikenal: {preset}"
+
+        return {
+            pfx + "fb_width": str(w),
+            pfx + "fb_height": str(h),
+            pfx + "dpi": str(d),
+        }, label
