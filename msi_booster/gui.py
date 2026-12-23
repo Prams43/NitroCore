@@ -1,23 +1,27 @@
-"""ShotBoost: Obsidian Performance Console for MSI App Player (v2.0).
+"""NitroCore v4.0 Desktop Operations Console.
 
-Original multi-page dark console UI built with Tkinter + 4x supersampled Pillow graphics:
-- Zero DLL injection, zero fake FPS spoofing, zero game memory/APK modification.
-- Clean 5-page sidebar layout with smooth mousewheel scrolling in windowed mode.
+Built with UI/UX Pro Max (Operations App Shell, density 8, 3-layer design
+tokens, WCAG AA contrast >= 4.5:1, hover-interactive telemetry charts, keyboard
+focus rings) and Hallmark visual discipline (zero emojis, zero card-in-card,
+zero tracked-capital eyebrows, crisp Lucide-style vector icons, Windows 11
+native dark chrome).
 """
 
 from __future__ import annotations
 
 import ctypes
-import datetime
-import subprocess
+import sys
 import threading
+import time
 import tkinter as tk
+from datetime import datetime
+from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import __version__
 from .adb_engine import AdbEngine, FpsSample, GuestBloatSummary
-from .config_engine import BlueStacksConfig, InstanceInfo, find_install_dir
+from .config_engine import BlueStacksConfig, InstanceInfo
 from .cpu_pinner import (
     ABOVE_NORMAL_PRIORITY_CLASS,
     HIGH_PRIORITY_CLASS,
@@ -28,35 +32,42 @@ from .cpu_pinner import (
     find_emulator_processes,
     pin_emulator_processes,
 )
-from .telemetry import CpuLoadSampler, ThermalClockSample, get_ram_usage, query_cpu_clock_and_temp
+from .icons import IconLibrary
+from .smart_launch import smart_launch
+from .telemetry import CpuLoadSampler, get_ram_usage, query_cpu_clock_and_temp
+from .tokens import (
+    ACCENT,
+    ACCENT_SUBTLE,
+    BG_APP,
+    BG_CHROME,
+    BG_CONTROL,
+    BG_ELEVATED,
+    BG_SURFACE,
+    BORDER_DEFAULT,
+    BORDER_SUBTLE,
+    DANGER,
+    DANGER_TEXT,
+    SUCCESS,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+    WARNING,
+    Typography,
+    apply_windows_dark_chrome,
+)
 from .ui_widgets import (
-    C_ACCENT,
-    C_ACCENT_DIM,
-    C_AMBER,
-    C_BG,
-    C_BORDER,
-    C_BORDER_HI,
-    C_CARD,
-    C_CARD_ALT,
-    C_CRIMSON,
-    C_EMERALD,
-    C_EMERALD_DIM,
-    C_SIDEBAR,
-    C_TEXT,
-    C_TEXT_MUTED,
-    C_TEXT_SUB,
     AmbientFieldAnimator,
-    AreaPulseChart,
     CoreMapWidget,
-    RingGaugeCard,
+    InteractiveTelemetryChart,
+    PillButton,
+    RoundedCard,
+    SegmentedBarWidget,
+    SegmentedControl,
     ToggleSwitch,
-    apply_dark_dwm_chrome,
-    make_brand_logo,
+    create_brand_logo,
 )
 from .vm_engine import (
-    NvidiaGpuStatus,
     VmEngine,
-    VmHypervisorStatus,
     open_nvidia_control_panel,
     query_nvidia_gpu_status,
 )
@@ -72,106 +83,109 @@ def _enable_dpi_awareness() -> None:
             pass
 
 
-class ShotBoostApp:
-    """Main ShotBoost Obsidian Performance Console."""
+def _mask_indices(mask: int, total: int) -> List[int]:
+    return [i for i in range(total) if mask & (1 << i)]
 
-    PAGES = [
-        ("overview", "CONTROL", "Overview", "◈"),
-        ("fps", "CONTROL", "FPS & Engine", "⚡"),
-        ("hardware", "HARDWARE", "CPU & VM Core", "⬡"),
-        ("android", "HARDWARE", "Android Guest", "▣"),
-        ("monitor", "DIAGNOSTICS", "Live FPS & Log", "∿"),
+
+class NitroCoreApp:
+    """NitroCore v4.0 Operations Console for MSI App Player."""
+
+    TABS: List[Tuple[str, str, str]] = [
+        ("overview", "Overview", "grid"),
+        ("engine", "Engine", "sliders"),
+        ("hardware", "Hardware", "cpu"),
+        ("android", "Android", "smartphone"),
+        ("telemetry", "Telemetry", "terminal"),
     ]
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title(f"ShotBoost v{__version__}")
-        self.root.configure(bg=C_BG)
-        self.root.geometry("1120x700")
-        self.root.minsize(860, 520)
+        self.root.title(f"NitroCore v{__version__}")
+        self.root.configure(bg=BG_APP)
+        self.root.geometry("1140x670")
+        self.root.minsize(940, 540)
 
-        # Core engines
+        self.typo = Typography(root)
+        self.icons = IconLibrary()
+        self._logo_img = create_brand_logo(26)
+
+        # Core modules
         self.cfg = BlueStacksConfig()
         self.vm = VmEngine()
-        self.instances: List[InstanceInfo] = self.cfg.list_instances() if self.cfg.conf_path else []
-        self.selected_instance: Optional[InstanceInfo] = self.instances[0] if self.instances else None
-        self.adb = AdbEngine(self.selected_instance.adb_port if self.selected_instance else 5555)
-        self.topology: Optional[CpuTopology] = None
+        self.topo: CpuTopology = detect_cpu_topology()
+        self.instances: List[InstanceInfo] = self.cfg.list_instances()
+        self.active_instance: Optional[InstanceInfo] = self.instances[0] if self.instances else None
+        self.adb = AdbEngine(port=self.active_instance.adb_port if self.active_instance else 5555)
         self.timer_guard = TimerResolutionGuard()
         self.cpu_sampler = CpuLoadSampler()
 
         # Runtime state
-        self._active_page = "overview"
-        self._pulse_mode = "system"  # 'system' or 'fps'
+        self._active_tab = "overview"
+        self._wave_mode = tk.StringVar(value="fps")
         self._monitor_running = False
         self._guard_running = False
-        self._guard_after_id: Optional[str] = None
         self._monitor_after_id: Optional[str] = None
+        self._guard_after_id: Optional[str] = None
         self._pulse_after_id: Optional[str] = None
         self._thermal_after_id: Optional[str] = None
-        self._last_thermal = ThermalClockSample(None, None)
-        self._boost_applied_session = False
-
-        # Image references & ambient background animators
-        self._logo_img = make_brand_logo(34)
         self._ambient_animators: List[AmbientFieldAnimator] = []
-        self._hero_anim: Optional[AmbientFieldAnimator] = None
+        self._tab_widgets: Dict[str, Tuple[tk.Frame, tk.Label, tk.Label, tk.Frame, str]] = {}
+        self._page_frames: Dict[str, tk.Frame] = {}
+        self._recent_logs: List[str] = []
+        self._closed = False
 
-        # Tk Variables
-        self.var_instance = tk.StringVar(value=self._format_inst(self.selected_instance))
-        self.var_target_fps = tk.StringVar(value="300")
-        self.var_auto_guard = tk.BooleanVar(value=False)
+        # Control variables (safe RTX 3060 + i7-12700H optimal defaults)
+        inst0 = self.active_instance
+        self.var_instance = tk.StringVar(value=inst0.name if inst0 else "Pie64")
+        self.var_fps = tk.StringVar(value=str(max(300, inst0.max_fps) if inst0 else 300))
 
-        self.var_cpu_mode = tk.StringVar(value="p_all")
-        self.var_priority = tk.StringVar(value="High")
-        self.var_timer_1ms = tk.BooleanVar(value=False)
+        self.var_renderer = tk.StringVar(value=(inst0.graphics_renderer if inst0 else "vlcn") or "vlcn")
+        self.var_astc = tk.StringVar(value=(inst0.astc_mode if inst0 else "disabled") or "disabled")
+        self.var_cpus = tk.StringVar(value=str(inst0.cpus if inst0 else 6))
+        self.var_ram = tk.StringVar(value=str(inst0.ram_mb if inst0 else 8192))
 
         self.var_disable_imgd = tk.BooleanVar(value=True)
-        self.var_disable_mem_dedup = tk.BooleanVar(value=True)
+        self.var_disable_dedup = tk.BooleanVar(value=True)
         self.var_disable_bloat = tk.BooleanVar(value=True)
         self.var_quiet_logs = tk.BooleanVar(value=True)
-        self.var_disable_gamepad = tk.BooleanVar(value=True)
+        self.var_disable_gamepad = tk.BooleanVar(value=False)
 
-        self.var_vcpu = tk.StringVar(value="6")
-        self.var_ram = tk.StringVar(value="8192")
-        self.var_renderer = tk.StringVar(value="vlcn")
-        self.var_astc = tk.StringVar(value="disabled")
+        self.var_affinity = tk.StringVar(value="p_all" if self.topo.is_hybrid else "all")
+        self.var_priority = tk.StringVar(value="high")
+        self.var_timer_1ms = tk.BooleanVar(value=True)
+        self.var_auto_guard = tk.BooleanVar(value=False)
 
-        self.var_android_anim_off = tk.BooleanVar(value=True)
-        self.var_sf_low_latency = tk.BooleanVar(value=True)
-        self.var_guest_kernel_tune = tk.BooleanVar(value=True)
+        self.var_vm_spec = tk.BooleanVar(value=True)
+        self.var_vm_kvm = tk.BooleanVar(value=False)
+        self.var_vm_vpid = tk.BooleanVar(value=False)
+        self.var_vm_gpu = tk.BooleanVar(value=True)
 
-        self.var_vm_spec_ctrl_off = tk.BooleanVar(value=True)
-        self.var_vm_paravirt_kvm = tk.BooleanVar(value=False)
-        self.var_vm_vpid_hpet = tk.BooleanVar(value=False)
-        self.var_force_rtx_pref = tk.BooleanVar(value=True)
-
-        # Navigation & page containers
-        self._nav_items: Dict[str, tuple] = {}
-        self._page_frames: Dict[str, tk.Frame] = {}
-        self._pipeline_rows: Dict[str, tuple] = {}
+        self.var_and_anim_off = tk.BooleanVar(value=True)
+        self.var_and_sf_lat = tk.BooleanVar(value=True)
+        self.var_and_kernel = tk.BooleanVar(value=True)
+        self.var_and_trim = tk.BooleanVar(value=True)
 
         self._setup_styles()
-        self._build_shell()
-        self._build_overview_page()
-        self._build_fps_page()
-        self._build_hardware_page()
-        self._build_android_page()
-        self._build_monitor_page()
+        self._build_layout()
+        self._build_overview_tab()
+        self._build_engine_tab()
+        self._build_hardware_tab()
+        self._build_android_tab()
+        self._build_telemetry_tab()
 
-        self._sync_ui_from_instance()
-        self._select_page("overview")
-        apply_dark_dwm_chrome(self.root)
-
+        self._select_tab("overview")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        # Start async hardware scan + lightweight 1 Hz system pulse
+        # Apply Windows 11 native Obsidian title bar right after window maps
+        self.root.after(20, lambda: apply_windows_dark_chrome(self.root))
+
+        # Initial background scan & live loops
         self._run_bg(self._initial_scan)
         self._schedule_system_pulse()
         self._schedule_thermal_poll()
 
     # =========================================================================
-    # STYLING & UI PRIMITIVES
+    # STYLES & HELPERS
     # =========================================================================
     def _setup_styles(self) -> None:
         style = ttk.Style()
@@ -180,1370 +194,1375 @@ class ShotBoostApp:
         except Exception:
             pass
         style.configure(
-            "Obsidian.TCombobox",
-            fieldbackground=C_CARD_ALT,
-            background=C_CARD_ALT,
-            foreground=C_TEXT,
-            arrowcolor=C_TEXT_SUB,
-            bordercolor=C_BORDER,
-            lightcolor=C_BORDER,
-            darkcolor=C_BORDER,
-            padding=5,
-        )
-        style.map(
-            "Obsidian.TCombobox",
-            fieldbackground=[("readonly", C_CARD_ALT)],
-            selectbackground=[("readonly", C_CARD_ALT)],
-            selectforeground=[("readonly", C_TEXT)],
-        )
-        style.configure(
-            "Obsidian.Vertical.TScrollbar",
-            background="#1D2636",
-            troughcolor=C_BG,
-            bordercolor=C_BG,
-            arrowcolor=C_TEXT_MUTED,
-            darkcolor="#1D2636",
-            lightcolor="#1D2636",
+            "Shot.Vertical.TScrollbar",
+            background="#1D2738",
+            troughcolor=BG_APP,
+            bordercolor=BG_APP,
+            arrowcolor=TEXT_MUTED,
+            darkcolor="#1D2738",
+            lightcolor="#1D2738",
             relief="flat",
         )
         style.map(
-            "Obsidian.Vertical.TScrollbar",
-            background=[("active", "#2E3B52"), ("pressed", C_ACCENT)],
+            "Shot.Vertical.TScrollbar",
+            background=[("active", "#2D3C56"), ("pressed", ACCENT)],
         )
 
-    @staticmethod
-    def _format_inst(inst: Optional[InstanceInfo]) -> str:
-        if not inst:
-            return "Pie64"
-        return f"{inst.name} · ADB:{inst.adb_port}"
+    def _safe_after(self, delay_ms: int, fn) -> Optional[str]:
+        if self._closed:
+            return None
+        try:
+            return self.root.after(delay_ms, fn)
+        except (RuntimeError, tk.TclError):
+            return None
 
-    def _get_inst_by_label(self, label: str) -> Optional[InstanceInfo]:
-        for inst in self.instances:
-            if self._format_inst(inst) == label or inst.name == label:
-                return inst
-        return self.instances[0] if self.instances else None
+    def _hairline(self, parent: tk.Widget, color: str = BORDER_SUBTLE, pady: Tuple[int, int] = (8, 8)) -> None:
+        tk.Frame(parent, bg=color, height=1).pack(fill="x", pady=pady)
 
-    def _card(self, parent: tk.Widget, pad: int = 16) -> tk.Frame:
-        outer = tk.Frame(parent, bg=C_CARD, highlightbackground=C_BORDER, highlightthickness=1)
-        inner = tk.Frame(outer, bg=C_CARD)
-        inner.pack(fill="both", expand=True, padx=pad, pady=pad)
-        outer._inner = inner  # type: ignore[attr-defined]
-        return outer
-
-    def _btn(
-        self,
-        parent: tk.Widget,
-        text: str,
-        command,
-        variant: str = "secondary",
-        padx: int = 16,
-        pady: int = 8,
-        font=("Segoe UI Semibold", 9),
-    ) -> tk.Button:
-        palettes = {
-            "primary": (C_TEXT, "#DCE4EE", "#080A0F", C_TEXT),
-            "accent": (C_ACCENT, "#67D1FC", "#061018", C_ACCENT),
-            "secondary": (C_CARD_ALT, "#1D2536", C_TEXT, C_BORDER_HI),
-            "danger": ("#2A1219", "#3E1924", "#FDA4AF", "#582233"),
-            "emerald": (C_EMERALD_DIM, "#123A2C", C_EMERALD, "#1B523F"),
-        }
-        bg, hov, fg, brd = palettes.get(variant, palettes["secondary"])
-        b = tk.Button(
-            parent,
-            text=text,
-            command=command,
-            bg=bg,
-            fg=fg,
-            activebackground=hov,
-            activeforeground=fg,
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=brd,
-            cursor="hand2",
-            font=font,
-            padx=padx,
-            pady=pady,
-        )
-        b.bind("<Enter>", lambda _e: b.configure(bg=hov))
-        b.bind("<Leave>", lambda _e: b.configure(bg=bg))
-        return b
-
-    def _toggle_row(
+    def _switch_row(
         self,
         parent: tk.Widget,
         title: str,
-        subtitle: str,
+        desc: str,
         var: tk.BooleanVar,
         command=None,
         divider: bool = True,
     ) -> None:
-        row = tk.Frame(parent, bg=C_CARD)
+        row = tk.Frame(parent, bg=BG_SURFACE)
         row.pack(fill="x", pady=5)
-        left = tk.Frame(row, bg=C_CARD)
+        left = tk.Frame(row, bg=BG_SURFACE)
         left.pack(side="left", fill="x", expand=True, padx=(0, 12))
-        tk.Label(left, text=title, bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-        tk.Label(left, text=subtitle, bg=C_CARD, fg=C_TEXT_MUTED, font=("Segoe UI", 8), anchor="w").pack(fill="x")
-        sw = ToggleSwitch(row, variable=var, command=command, bg=C_CARD)
-        sw.pack(side="right")
-        if divider:
-            tk.Frame(parent, bg="#151B26", height=1).pack(fill="x", pady=(3, 0))
-
-    # =========================================================================
-    # SHELL: SIDEBAR + TOP BREADCRUMB + PAGE HOST
-    # =========================================================================
-    def _build_shell(self) -> None:
-        shell = tk.Frame(self.root, bg=C_BG)
-        shell.pack(fill="both", expand=True)
-
-        # ---- LEFT NAVIGATION RAIL ----
-        sidebar = tk.Frame(shell, bg=C_SIDEBAR, width=224)
-        sidebar.pack(side="left", fill="y")
-        sidebar.pack_propagate(False)
-        tk.Frame(shell, bg=C_BORDER, width=1).pack(side="left", fill="y")
-
-        # Deepest background ornament strictly in empty lower-middle sidebar space (zero overlap with nav buttons)
-        sb_bg = tk.Canvas(sidebar, bg=C_SIDEBAR, bd=0, highlightthickness=0)
-        sb_bg.place(x=0, y=0, relwidth=1, relheight=1)
-        sb_anim = AmbientFieldAnimator(
-            sb_bg,
-            bg_hex=C_SIDEBAR,
-            node_count=12,
-            max_link_dist=90,
-            speed=0.25,
-            cursor_radius=110,
-            bounds_frac=(0.06, 0.56, 0.94, 0.82),
-        )
-        sb_anim.start()
-        self._ambient_animators.append(sb_anim)
-
-        # Brand Header
-        brand = tk.Frame(sidebar, bg=C_SIDEBAR)
-        brand.pack(fill="x", padx=18, pady=(20, 22))
-        tk.Label(brand, image=self._logo_img, bg=C_SIDEBAR, bd=0).pack(side="left", padx=(0, 10))
-        b_txt = tk.Frame(brand, bg=C_SIDEBAR)
-        b_txt.pack(side="left")
-        t_row = tk.Frame(b_txt, bg=C_SIDEBAR)
-        t_row.pack(anchor="w")
-        tk.Label(t_row, text="Shot", bg=C_SIDEBAR, fg=C_TEXT, font=("Segoe UI Semibold", 13)).pack(side="left")
-        tk.Label(t_row, text="Boost", bg=C_SIDEBAR, fg=C_ACCENT, font=("Segoe UI Semibold", 13)).pack(side="left")
-        tk.Label(b_txt, text="MSI ENGINE CONSOLE", bg=C_SIDEBAR, fg=C_TEXT_MUTED, font=("Segoe UI", 7)).pack(anchor="w")
-
-        # Navigation Groups
-        last_cat = None
-        for page_id, cat, label, icon in self.PAGES:
-            if cat != last_cat:
-                tk.Label(
-                    sidebar,
-                    text=cat,
-                    bg=C_SIDEBAR,
-                    fg=C_TEXT_MUTED,
-                    font=("Segoe UI Semibold", 7),
-                    anchor="w",
-                ).pack(fill="x", padx=20, pady=(14 if last_cat else 4, 6))
-                last_cat = cat
-
-            item = tk.Frame(sidebar, bg=C_SIDEBAR, cursor="hand2")
-            item.pack(fill="x", padx=12, pady=2)
-            bar = tk.Frame(item, bg=C_SIDEBAR, width=3, height=28)
-            bar.pack(side="left", fill="y")
-            lbl_ic = tk.Label(item, text=icon, bg=C_SIDEBAR, fg=C_TEXT_MUTED, font=("Segoe UI", 10), width=3)
-            lbl_ic.pack(side="left", pady=6)
-            lbl_tx = tk.Label(item, text=label, bg=C_SIDEBAR, fg=C_TEXT_SUB, font=("Segoe UI", 9), anchor="w")
-            lbl_tx.pack(side="left", fill="x", expand=True, pady=6)
-
-            for w in (item, bar, lbl_ic, lbl_tx):
-                w.bind("<Button-1>", lambda _e, pid=page_id: self._select_page(pid))
-            self._nav_items[page_id] = (item, bar, lbl_ic, lbl_tx)
-
-        # Bottom Anti-Cheat Safety Card (Sidebar Footer)
-        safe_box = tk.Frame(sidebar, bg=C_CARD, highlightbackground=C_BORDER, highlightthickness=1)
-        safe_box.pack(side="bottom", fill="x", padx=14, pady=(0, 14))
-        sb_in = tk.Frame(safe_box, bg=C_CARD)
-        sb_in.pack(fill="x", padx=12, pady=10)
-        s_top = tk.Frame(sb_in, bg=C_CARD)
-        s_top.pack(fill="x")
-        tk.Label(s_top, text="●", bg=C_CARD, fg=C_EMERALD, font=("Segoe UI", 8)).pack(side="left", padx=(0, 5))
-        tk.Label(s_top, text="ANTI-CHEAT SAFE", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 8)).pack(side="left")
+        tk.Label(left, text=title, bg=BG_SURFACE, fg=TEXT_PRIMARY, font=self.typo.body_bold, anchor="w").pack(fill="x")
         tk.Label(
-            sb_in,
-            text="0 DLL Injection · 0 Fake FPS\nFree Fire & GMS Untouched",
-            bg=C_CARD,
-            fg=C_TEXT_MUTED,
-            font=("Segoe UI", 8),
+            left,
+            text=desc,
+            bg=BG_SURFACE,
+            fg=TEXT_MUTED,
+            font=self.typo.caption,
+            anchor="w",
+            wraplength=320,
             justify="left",
-            anchor="w",
-        ).pack(fill="x", pady=(4, 0))
+        ).pack(fill="x", pady=(1, 0))
+        ToggleSwitch(row, variable=var, command=command, bg=BG_SURFACE).pack(side="right", anchor="center")
+        if divider:
+            tk.Frame(parent, bg=BORDER_SUBTLE, height=1).pack(fill="x", pady=(3, 0))
 
-        tk.Label(
-            sidebar,
-            text=f"v{__version__} · Real Engine Telemetry",
-            bg=C_SIDEBAR,
-            fg="#384356",
-            font=("Consolas", 8),
-            anchor="w",
-        ).pack(side="bottom", fill="x", padx=18, pady=(0, 8))
+    def _card_header(
+        self,
+        parent: tk.Widget,
+        title: str,
+        subtitle: Optional[str] = None,
+        icon: Optional[str] = None,
+        accent: str = ACCENT,
+    ) -> tk.Frame:
+        hdr = tk.Frame(parent, bg=BG_SURFACE)
+        hdr.pack(fill="x", pady=(0, 10))
+        left = tk.Frame(hdr, bg=BG_SURFACE)
+        left.pack(side="left", fill="x", expand=True)
+        title_row = tk.Frame(left, bg=BG_SURFACE)
+        title_row.pack(fill="x")
+        if icon:
+            img = self.icons.get(icon, accent, size=15, stroke=1.8)
+            tk.Label(title_row, image=img, bg=BG_SURFACE, bd=0).pack(side="left", padx=(0, 7))
+        tk.Label(title_row, text=title, bg=BG_SURFACE, fg=TEXT_PRIMARY, font=self.typo.h2, anchor="w").pack(side="left")
+        if subtitle:
+            tk.Label(left, text=subtitle, bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(
+                fill="x", pady=(2, 0)
+            )
+        return hdr
 
-        # ---- RIGHT CONTENT AREA ----
-        right = tk.Frame(shell, bg=C_BG)
-        right.pack(side="left", fill="both", expand=True)
+    # =========================================================================
+    # ROOT SHELL: TOP COMMAND DECK + LEFT SCROLLABLE OPS + RIGHT TELEMETRY DOCK
+    # =========================================================================
+    def _build_layout(self) -> None:
+        # ---- TOP COMMAND DECK (60px) ----
+        top = tk.Frame(self.root, bg=BG_CHROME, height=60)
+        top.pack(fill="x")
+        top.pack_propagate(False)
+        tk.Frame(self.root, bg=BORDER_DEFAULT, height=1).pack(fill="x")
 
-        # Top Breadcrumb Bar
-        topbar = tk.Frame(right, bg=C_BG, height=50)
-        topbar.pack(fill="x", padx=22, pady=(10, 4))
-        topbar.pack_propagate(False)
-
-        # Top bar ornament strictly in open center-top strip (zero overlap with breadcrumb or dropdown)
-        tb_bg = tk.Canvas(topbar, bg=C_BG, bd=0, highlightthickness=0)
-        tb_bg.place(x=0, y=0, relwidth=1, relheight=1)
-        tb_anim = AmbientFieldAnimator(
-            tb_bg,
-            bg_hex=C_BG,
-            node_count=10,
-            max_link_dist=95,
-            speed=0.28,
-            cursor_radius=105,
-            bounds_frac=(0.24, 0.08, 0.54, 0.92),
+        # Left Brand Mark
+        t_left = tk.Frame(top, bg=BG_CHROME)
+        t_left.pack(side="left", padx=(16, 12), pady=12)
+        tk.Label(t_left, image=self._logo_img, bg=BG_CHROME, bd=0).pack(side="left", padx=(0, 8))
+        tk.Label(t_left, text="Nitro", bg=BG_CHROME, fg=TEXT_PRIMARY, font=self.typo.brand).pack(side="left")
+        tk.Label(t_left, text="Core", bg=BG_CHROME, fg=ACCENT, font=self.typo.brand).pack(side="left")
+        tk.Label(t_left, text=f"v{__version__}", bg=BG_CHROME, fg=TEXT_MUTED, font=self.typo.mono_xs).pack(
+            side="left", padx=(6, 0), pady=(4, 0)
         )
-        tb_anim.start()
-        self._ambient_animators.append(tb_anim)
 
-        bc = tk.Frame(topbar, bg=C_BG)
-        bc.pack(side="left", pady=12)
-        self.lbl_bc_cat = tk.Label(bc, text="CONTROL", bg=C_BG, fg=C_TEXT_MUTED, font=("Segoe UI Semibold", 8))
-        self.lbl_bc_cat.pack(side="left")
-        tk.Label(bc, text="  /  ", bg=C_BG, fg="#2A3447", font=("Segoe UI", 9)).pack(side="left")
-        self.lbl_bc_page = tk.Label(bc, text="Overview", bg=C_BG, fg=C_TEXT, font=("Segoe UI Semibold", 9))
-        self.lbl_bc_page.pack(side="left")
+        # Center Navigation Tabs with crisp Lucide vector icons
+        t_nav = tk.Frame(top, bg=BG_APP, highlightbackground=BORDER_DEFAULT, highlightthickness=1)
+        t_nav.pack(side="left", padx=(8, 8), pady=11)
+        for tid, label, icon_name in self.TABS:
+            wrap = tk.Frame(t_nav, bg=BG_APP, cursor="hand2")
+            wrap.pack(side="left", padx=2, pady=2)
+            row = tk.Frame(wrap, bg=BG_APP)
+            row.pack(padx=9, pady=5)
+            ico_lbl = tk.Label(row, image=self.icons.get(icon_name, TEXT_MUTED, size=14, stroke=1.7), bg=BG_APP, bd=0)
+            ico_lbl.pack(side="left", padx=(0, 6))
+            txt_lbl = tk.Label(row, text=label, bg=BG_APP, fg=TEXT_SECONDARY, font=self.typo.body)
+            txt_lbl.pack(side="left")
+            ul = tk.Frame(wrap, bg=BG_APP, height=2)
+            ul.pack(fill="x")
+            for w in (wrap, row, ico_lbl, txt_lbl, ul):
+                w.bind("<Button-1>", lambda _e, t=tid: self._select_tab(t))
+            self._tab_widgets[tid] = (wrap, ico_lbl, txt_lbl, ul, icon_name)
 
-        tb_r = tk.Frame(topbar, bg=C_BG)
-        tb_r.pack(side="right", pady=8)
+        # Right Instance Switcher + Primary Boost + Refresh
+        t_right = tk.Frame(top, bg=BG_CHROME)
+        t_right.pack(side="right", padx=(8, 16), pady=12)
 
-        self.lbl_top_pill = tk.Label(
-            tb_r,
-            text="● Scanning...",
-            bg=C_CARD,
-            fg=C_TEXT_SUB,
-            font=("Consolas", 8),
-            padx=10,
-            pady=4,
-            highlightbackground=C_BORDER,
-            highlightthickness=1,
-        )
-        self.lbl_top_pill.pack(side="left", padx=(0, 8))
+        inst_opts = [(i.name, i.name) for i in self.instances[:3]] or [("Pie64", "Pie64")]
+        SegmentedControl(
+            t_right,
+            options=inst_opts,
+            variable=self.var_instance,
+            command=self._on_instance_selected,
+            parent_bg=BG_CHROME,
+            font=self.typo.mono_xs,
+            padx=8,
+            pady=5,
+        ).pack(side="left", padx=(0, 8))
 
-        inst_vals = [self._format_inst(i) for i in self.instances] or ["Pie64 · ADB:5555"]
-        self.combo_inst = ttk.Combobox(
-            tb_r,
-            textvariable=self.var_instance,
-            values=inst_vals,
-            state="readonly",
-            width=18,
-            style="Obsidian.TCombobox",
-        )
-        self.combo_inst.pack(side="left", padx=(0, 6))
-        self.combo_inst.bind("<<ComboboxSelected>>", self._on_instance_changed)
+        PillButton(
+            t_right,
+            text="Boost",
+            command=self._action_full_boost,
+            icons=self.icons,
+            icon="bolt",
+            variant="primary",
+            parent_bg=BG_CHROME,
+            height=32,
+            padx=12,
+            font=self.typo.caption_bold,
+        ).pack(side="left", padx=(0, 6))
 
-        self._btn(
-            tb_r,
-            "↻",
-            lambda: self._run_bg(self._refresh_status),
+        PillButton(
+            t_right,
+            text="",
+            command=lambda: self._run_bg(self._refresh_status),
+            icons=self.icons,
+            icon="refresh",
             variant="secondary",
-            padx=9,
-            pady=3,
-            font=("Segoe UI", 10),
+            parent_bg=BG_CHROME,
+            height=32,
+            padx=8,
+            min_width=34,
         ).pack(side="left")
 
-        # Scrollable Page Host (works smoothly in small windowed mode)
-        scroll_wrap = tk.Frame(right, bg=C_BG)
-        scroll_wrap.pack(fill="both", expand=True, padx=(22, 8), pady=(4, 14))
+        # ---- MAIN BODY ----
+        body = tk.Frame(self.root, bg=BG_APP)
+        body.pack(fill="both", expand=True)
 
-        self.page_canvas = tk.Canvas(scroll_wrap, bg=C_BG, bd=0, highlightthickness=0)
-        self.page_scrollbar = ttk.Scrollbar(
-            scroll_wrap,
-            orient="vertical",
-            command=self.page_canvas.yview,
-            style="Obsidian.Vertical.TScrollbar",
+        # LEFT SCROLLABLE OPERATIONS WORKSPACE
+        left_wrap = tk.Frame(body, bg=BG_APP)
+        left_wrap.pack(side="left", fill="both", expand=True)
+
+        self.page_canvas = tk.Canvas(left_wrap, bg=BG_APP, bd=0, highlightthickness=0)
+        self.page_sb = ttk.Scrollbar(
+            left_wrap, orient="vertical", command=self.page_canvas.yview, style="Shot.Vertical.TScrollbar"
         )
-        self.page_canvas.configure(yscrollcommand=self.page_scrollbar.set)
-        self.page_canvas.pack(side="left", fill="both", expand=True)
-        self.page_scrollbar.pack(side="right", fill="y", padx=(6, 4))
+        self.page_canvas.configure(yscrollcommand=self.page_sb.set)
+        self.page_canvas.pack(side="left", fill="both", expand=True, padx=(16, 4), pady=14)
+        self.page_sb.pack(side="right", fill="y", pady=14, padx=(0, 4))
 
-        self.page_host = tk.Frame(self.page_canvas, bg=C_BG)
-        self._page_window_id = self.page_canvas.create_window((0, 0), window=self.page_host, anchor="nw")
+        self.page_host = tk.Frame(self.page_canvas, bg=BG_APP)
+        self._page_win_id = self.page_canvas.create_window((0, 0), window=self.page_host, anchor="nw")
 
-        def _sync_scrollregion(_e=None):
-            self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all"))
-
-        def _sync_width(e):
-            self.page_canvas.itemconfigure(self._page_window_id, width=e.width)
-
-        self.page_host.bind("<Configure>", _sync_scrollregion)
-        self.page_canvas.bind("<Configure>", _sync_width)
+        self.page_host.bind(
+            "<Configure>", lambda _e: self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all"))
+        )
+        self.page_canvas.bind(
+            "<Configure>", lambda e: self.page_canvas.itemconfigure(self._page_win_id, width=e.width)
+        )
 
         def _on_wheel(e):
-            # Allow Text widget (Activity Log) to scroll itself when hovered
-            w = e.widget
-            if isinstance(w, tk.Text):
+            if isinstance(e.widget, tk.Text):
                 return
             bbox = self.page_canvas.bbox("all")
             if not bbox:
                 return
-            content_h = bbox[3] - bbox[1]
-            view_h = self.page_canvas.winfo_height()
-            if content_h > view_h:
+            if (bbox[3] - bbox[1]) > self.page_canvas.winfo_height():
                 self.page_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
 
         self.root.bind_all("<MouseWheel>", _on_wheel)
 
-    def _select_page(self, page_id: str) -> None:
-        self._active_page = page_id
-        for pid, cat, label, _ic in self.PAGES:
-            item, bar, lbl_ic, lbl_tx = self._nav_items[pid]
-            active = pid == page_id
-            bg = "#131926" if active else C_SIDEBAR
-            item.configure(bg=bg)
-            bar.configure(bg=C_ACCENT if active else C_SIDEBAR)
-            lbl_ic.configure(bg=bg, fg=C_ACCENT if active else C_TEXT_MUTED)
-            lbl_tx.configure(bg=bg, fg=C_TEXT if active else C_TEXT_SUB, font=("Segoe UI Semibold" if active else "Segoe UI", 9))
-            if active:
-                self.lbl_bc_cat.configure(text=cat)
-                self.lbl_bc_page.configure(text=label)
-        for pid, frame in self._page_frames.items():
-            if pid == page_id:
+        # RIGHT PERSISTENT TELEMETRY DOCK (280px)
+        tk.Frame(body, bg=BORDER_DEFAULT, width=1).pack(side="left", fill="y")
+        dock = tk.Frame(body, bg=BG_CHROME, width=280)
+        dock.pack(side="right", fill="y")
+        dock.pack_propagate(False)
+        self._build_right_dock(dock)
+
+    def _build_right_dock(self, dock: tk.Frame) -> None:
+        # 1. Dedicated Top-Right Interactive Constellation Header (zero button overlap)
+        banner = tk.Canvas(dock, bg="#0B0F17", height=82, bd=0, highlightthickness=0)
+        banner.pack(fill="x")
+        tk.Frame(dock, bg=BORDER_DEFAULT, height=1).pack(fill="x")
+
+        anim = AmbientFieldAnimator(
+            banner,
+            bg_hex="#0B0F17",
+            node_count=16,
+            max_link_dist=94,
+            speed=0.26,
+            cursor_radius=115,
+            bounds_frac=(0.04, 0.08, 0.96, 0.92),
+        )
+        anim.start()
+        self._ambient_animators.append(anim)
+
+        banner.create_text(16, 14, text="Telemetry dock", anchor="nw", fill=ACCENT, font=self.typo.caption_bold)
+        self._dock_status_id = banner.create_text(
+            16, 33, text="Memindai MSI App Player...", anchor="nw", fill=TEXT_PRIMARY, font=self.typo.h3
+        )
+        self._dock_sub_id = banner.create_text(
+            16, 55, text="Arahkan kursor ke sini untuk interaksi", anchor="nw", fill=TEXT_MUTED, font=self.typo.caption
+        )
+
+        # 2. Horizontal Segmented Resource Meters
+        meters = tk.Frame(dock, bg=BG_CHROME)
+        meters.pack(fill="x", padx=16, pady=(12, 6))
+
+        def _meter(label: str, default_val: str) -> Tuple[tk.Label, SegmentedBarWidget]:
+            hdr = tk.Frame(meters, bg=BG_CHROME)
+            hdr.pack(fill="x", pady=(4, 2))
+            tk.Label(hdr, text=label, bg=BG_CHROME, fg=TEXT_MUTED, font=self.typo.caption).pack(side="left")
+            val = tk.Label(hdr, text=default_val, bg=BG_CHROME, fg=TEXT_PRIMARY, font=self.typo.mono_sm)
+            val.pack(side="right")
+            bar = SegmentedBarWidget(meters, segments=24, height=7, bg=BG_CHROME)
+            bar.pack(fill="x", pady=(0, 4))
+            return val, bar
+
+        self.dock_cpu_val, self.dock_cpu_bar = _meter("CPU load", "0%")
+        self.dock_thm_val, self.dock_thm_bar = _meter("Clock & suhu", "-- GHz / -- C")
+        self.dock_ram_val, self.dock_ram_bar = _meter("Host memory", "-- / -- GB")
+        self.dock_gpu_val, self.dock_gpu_bar = _meter("RTX GPU", "--")
+
+        tk.Frame(dock, bg=BORDER_SUBTLE, height=1).pack(fill="x", padx=16, pady=(8, 10))
+
+        # 3. Flat Hairline Engine State Table (zero nested card-in-card)
+        tk.Label(dock, text="Status engine", bg=BG_CHROME, fg=TEXT_SECONDARY, font=self.typo.caption_bold, anchor="w").pack(
+            fill="x", padx=16, pady=(0, 6)
+        )
+        state_box = tk.Frame(dock, bg=BG_CHROME)
+        state_box.pack(fill="x", padx=16)
+
+        def _kv_row(label: str, default_v: str, last: bool = False) -> tk.Label:
+            r = tk.Frame(state_box, bg=BG_CHROME)
+            r.pack(fill="x", pady=4)
+            tk.Label(r, text=label, bg=BG_CHROME, fg=TEXT_MUTED, font=self.typo.caption).pack(side="left")
+            v = tk.Label(r, text=default_v, bg=BG_CHROME, fg=TEXT_PRIMARY, font=self.typo.mono_sm)
+            v.pack(side="right")
+            if not last:
+                tk.Frame(state_box, bg=BORDER_SUBTLE, height=1).pack(fill="x")
+            return v
+
+        self.mat_fps = _kv_row("FPS cap aktif", "--")
+        self.mat_aff = _kv_row("CPU affinity", "--")
+        self.mat_vm = _kv_row("VM SpecCtrl", "--")
+        self.mat_bloat = _kv_row("Android bloat", "--", last=True)
+
+        # 4. Dock Footer: Restore Stock + Safety Verification
+        foot = tk.Frame(dock, bg=BG_CHROME)
+        foot.pack(side="bottom", fill="x", padx=16, pady=12)
+
+        PillButton(
+            foot,
+            text="Restore All (Stock)",
+            command=self._action_restore_all,
+            icons=self.icons,
+            icon="rotate-ccw",
+            variant="ghost",
+            parent_bg=BG_CHROME,
+            height=32,
+            padx=12,
+            font=self.typo.caption_bold,
+        ).pack(fill="x", pady=(0, 10))
+
+        safe = tk.Frame(foot, bg=BG_CHROME)
+        safe.pack(fill="x")
+        tk.Label(safe, image=self.icons.get("shield", SUCCESS, size=14, stroke=1.8), bg=BG_CHROME, bd=0).pack(
+            side="left", padx=(0, 7), anchor="n", pady=(1, 0)
+        )
+        s_txt = tk.Frame(safe, bg=BG_CHROME)
+        s_txt.pack(side="left", fill="x", expand=True)
+        tk.Label(s_txt, text="0 DLL injection, 0 fake FPS", bg=BG_CHROME, fg=SUCCESS, font=self.typo.caption_bold, anchor="w").pack(fill="x")
+        tk.Label(s_txt, text="File Free Fire & GMS tidak disentuh", bg=BG_CHROME, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(fill="x")
+
+    def _select_tab(self, tab_id: str) -> None:
+        self._active_tab = tab_id
+        for tid, _label, _ico in self.TABS:
+            wrap, ico_lbl, txt_lbl, ul, icon_name = self._tab_widgets[tid]
+            active = tid == tab_id
+            bg = BG_ELEVATED if active else BG_APP
+            wrap.configure(bg=bg)
+            ico_lbl.master.configure(bg=bg)
+            ico_lbl.configure(
+                bg=bg,
+                image=self.icons.get(icon_name, ACCENT if active else TEXT_MUTED, size=14, stroke=1.8 if active else 1.6),
+            )
+            txt_lbl.configure(bg=bg, fg=TEXT_PRIMARY if active else TEXT_SECONDARY, font=self.typo.body_bold if active else self.typo.body)
+            ul.configure(bg=ACCENT if active else BG_APP)
+        for tid, frame in self._page_frames.items():
+            if tid == tab_id:
                 frame.pack(fill="both", expand=True)
             else:
                 frame.pack_forget()
         self.page_canvas.yview_moveto(0.0)
-        self.root.after_idle(lambda: self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all")))
-        if self._hero_anim:
-            if page_id == "overview":
-                self._hero_anim.start()
-            else:
-                self._hero_anim.stop()
+        self._safe_after(10, lambda: self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all")))
 
     # =========================================================================
-    # PAGE 1: OVERVIEW (HERO + RING GAUGE + PULSE CHART + PIPELINE + 3 KPIs)
+    # TAB 1: OVERVIEW (KPI STRIP + COMMAND BAR + HOVER CHART + QUICK CAP/FEED)
     # =========================================================================
-    def _build_overview_page(self) -> None:
-        page = tk.Frame(self.page_host, bg=C_BG)
+    def _build_overview_tab(self) -> None:
+        page = tk.Frame(self.page_host, bg=BG_APP)
         self._page_frames["overview"] = page
 
-        # ---- ROW 1: HERO (68%) + SYSTEM LOAD RING (32%) ----
-        r1 = tk.Frame(page, bg=C_BG)
-        r1.pack(fill="x", pady=(0, 12))
-        r1.columnconfigure(0, weight=68)
-        r1.columnconfigure(1, weight=32)
+        # 1. Flat 4-Column KPI Strip (zero nested cards, separated by crisp hairlines)
+        kpi_card = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=12)
+        kpi_card.pack(fill="x", pady=(0, 12))
+        strip = tk.Frame(kpi_card.body, bg=BG_SURFACE)
+        strip.pack(fill="x")
+        for c in (0, 2, 4, 6):
+            strip.columnconfigure(c, weight=1)
 
-        # Hero Card with seamless ambient background right behind the typography
-        hero_wrap = tk.Frame(r1, bg=C_CARD, highlightbackground=C_BORDER, highlightthickness=1, height=224)
-        hero_wrap.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        hero_wrap.pack_propagate(False)
+        def _kpi(col: int, title: str, default_v: str, fg: str, unit: str) -> tk.Label:
+            box = tk.Frame(strip, bg=BG_SURFACE)
+            box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 14, 14 if col < 6 else 0))
+            tk.Label(box, text=title, bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(fill="x")
+            val_row = tk.Frame(box, bg=BG_SURFACE)
+            val_row.pack(fill="x", pady=(2, 0))
+            lbl = tk.Label(val_row, text=default_v, bg=BG_SURFACE, fg=fg, font=self.typo.metric_xl, anchor="w")
+            lbl.pack(side="left")
+            if unit:
+                tk.Label(val_row, text=unit, bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.mono_xs).pack(
+                    side="left", padx=(4, 0), pady=(7, 0)
+                )
+            return lbl
 
-        self.hero_canvas = tk.Canvas(hero_wrap, bg=C_CARD, bd=0, highlightthickness=0)
-        self.hero_canvas.pack(fill="both", expand=True)
-        # Keep interactive constellation ornament cleanly on the right/bottom-right zone away from buttons!
-        self._hero_anim = AmbientFieldAnimator(
-            self.hero_canvas,
-            bg_hex=C_CARD,
-            node_count=18,
-            max_link_dist=115,
-            speed=0.30,
-            cursor_radius=140,
-            bounds_frac=(0.56, 0.06, 0.98, 0.94),
+        self.dash_kpi_fps = _kpi(0, "Avg FPS (real)", "--", SUCCESS, "fps")
+        tk.Frame(strip, bg=BORDER_SUBTLE, width=1).grid(row=0, column=1, sticky="ns", pady=2)
+        self.dash_kpi_low = _kpi(2, "1% low FPS", "--", WARNING, "fps")
+        tk.Frame(strip, bg=BORDER_SUBTLE, width=1).grid(row=0, column=3, sticky="ns", pady=2)
+        self.dash_kpi_ms = _kpi(4, "Frame time", "--", ACCENT, "ms")
+        tk.Frame(strip, bg=BORDER_SUBTLE, width=1).grid(row=0, column=5, sticky="ns", pady=2)
+        self.dash_kpi_cpu = _kpi(6, "Host CPU load", "0", TEXT_PRIMARY, "%")
+
+        # 2. Primary Command Strip (3 clean horizontal actions, no eyebrow spam)
+        cmd_card = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        cmd_card.pack(fill="x", pady=(0, 12))
+        cmd_grid = tk.Frame(cmd_card.body, bg=BG_SURFACE)
+        cmd_grid.pack(fill="x")
+        cmd_grid.columnconfigure((0, 2, 4), weight=1)
+
+        # Col 0: Full Boost
+        c0 = tk.Frame(cmd_grid, bg=BG_SURFACE)
+        c0.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        self.lbl_dash_state = tk.Label(c0, text="Full Boost Live", bg=BG_SURFACE, fg=TEXT_PRIMARY, font=self.typo.h3, anchor="w")
+        self.lbl_dash_state.pack(fill="x")
+        tk.Label(c0, text="Pin P-Core, cap FPS, kernel & strip bloat.", bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(
+            fill="x", pady=(2, 10)
         )
-        self._ambient_animators.append(self._hero_anim)
+        PillButton(
+            c0,
+            text="Jalankan Full Boost",
+            command=self._action_full_boost,
+            icons=self.icons,
+            icon="bolt",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(fill="x")
 
-        # Render Hero typography directly onto Canvas so particles glide seamlessly behind text
-        self.hero_canvas.create_text(24, 24, text="PIPELINE  /  01", anchor="nw", fill=C_ACCENT, font=("Consolas", 8, "bold"))
-        self._hero_title_id = self.hero_canvas.create_text(
-            24, 46, text="Engine stand-by.", anchor="nw", fill=C_TEXT, font=("Segoe UI Semibold", 22)
+        tk.Frame(cmd_grid, bg=BORDER_SUBTLE, width=1).grid(row=0, column=1, sticky="ns", pady=2)
+
+        # Col 2: Smart Launch
+        c1 = tk.Frame(cmd_grid, bg=BG_SURFACE)
+        c1.grid(row=0, column=2, sticky="nsew", padx=14)
+        tk.Label(c1, text="1-Klik Smart Launch", bg=BG_SURFACE, fg=TEXT_PRIMARY, font=self.typo.h3, anchor="w").pack(fill="x")
+        tk.Label(c1, text="SpecCtrl Off, buka MSI lalu auto-boost.", bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(
+            fill="x", pady=(2, 10)
         )
-        self._hero_sub_id = self.hero_canvas.create_text(
-            24, 92, text="● Scanning MSI App Player · Pie64", anchor="nw", fill=C_TEXT_SUB, font=("Segoe UI", 9)
+        PillButton(
+            c1,
+            text="Smart Launch MSI",
+            command=self._action_smart_launch,
+            icons=self.icons,
+            icon="play",
+            variant="emerald",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(fill="x")
+
+        tk.Frame(cmd_grid, bg=BORDER_SUBTLE, width=1).grid(row=0, column=3, sticky="ns", pady=2)
+
+        # Col 4: Live FPS Monitor
+        c2 = tk.Frame(cmd_grid, bg=BG_SURFACE)
+        c2.grid(row=0, column=4, sticky="nsew", padx=(14, 0))
+        tk.Label(c2, text="Real FPS Probe", bg=BG_SURFACE, fg=TEXT_PRIMARY, font=self.typo.h3, anchor="w").pack(fill="x")
+        tk.Label(c2, text="Baca frame asli SurfaceFlinger via ADB.", bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(
+            fill="x", pady=(2, 10)
         )
-        self._hero_note_id = self.hero_canvas.create_text(
-            24, 114, text="Real engine tuning: zero DLL injection, zero fake FPS multiplier.", anchor="nw", fill=C_TEXT_MUTED, font=("Segoe UI", 8)
+        self.btn_dash_mon = PillButton(
+            c2,
+            text="Start Live FPS",
+            command=self._toggle_live_monitor,
+            icons=self.icons,
+            icon="activity",
+            variant="secondary",
+            parent_bg=BG_SURFACE,
+            height=34,
         )
+        self.btn_dash_mon.pack(fill="x")
 
-        h_btns = tk.Frame(self.hero_canvas, bg=C_CARD)
-        self._btn(h_btns, "⚡ Boost Engine", self._action_full_boost, variant="primary", padx=18, pady=8).pack(side="left")
-        self._btn(
-            h_btns, "Smart Launch", self._action_smart_launch, variant="secondary", padx=14, pady=8
-        ).pack(side="left", padx=(8, 0))
-        self._btn(
-            h_btns, "Restore All", self._action_restore_all, variant="secondary", padx=14, pady=8
-        ).pack(side="left", padx=(8, 0))
-        self.hero_canvas.create_window(24, 152, window=h_btns, anchor="nw")
-
-        # System Load & Thermal Ring Gauge Card
-        ring_card = self._card(r1, pad=14)
-        ring_card.grid(row=0, column=1, sticky="nsew")
-        rc = ring_card._inner  # type: ignore[attr-defined]
-
-        rc_top = tk.Frame(rc, bg=C_CARD)
-        rc_top.pack(fill="x")
-        tk.Label(rc_top, text="SYSTEM & THERMAL", bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8)).pack(side="left")
-        self.lbl_ring_rate = tk.Label(rc_top, text="1.0 s", bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8))
-        self.lbl_ring_rate.pack(side="right")
-
-        self.ring_gauge = RingGaugeCard(rc, size=144, bg=C_CARD)
-        self.ring_gauge.pack(pady=(2, 0))
-
-        rc_bot = tk.Frame(rc, bg=C_CARD)
-        rc_bot.pack(fill="x", side="bottom")
-        tk.Label(rc_bot, text="Memory", bg=C_CARD, fg=C_TEXT_MUTED, font=("Segoe UI", 8)).pack(side="left")
-        self.lbl_ram_foot = tk.Label(rc_bot, text="-- / -- GB", bg=C_CARD, fg=C_TEXT_SUB, font=("Consolas", 8))
-        self.lbl_ram_foot.pack(side="right")
-
-        # ---- ROW 2: LIVE PULSE CHART (62%) + PIPELINE LEDGER (38%) ----
-        r2 = tk.Frame(page, bg=C_BG)
-        r2.pack(fill="both", expand=True, pady=(0, 12))
-        r2.columnconfigure(0, weight=62)
-        r2.columnconfigure(1, weight=38)
-        r2.rowconfigure(0, weight=1)
-
-        # Pulse Chart Card
-        pulse_card = self._card(r2, pad=16)
-        pulse_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        pc = pulse_card._inner  # type: ignore[attr-defined]
-
-        pc_hdr = tk.Frame(pc, bg=C_CARD)
-        pc_hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(pc_hdr, text="Telemetry Pulse", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 10)).pack(side="left")
-        self.lbl_pulse_legend = tk.Label(
-            pc_hdr, text="   ● CPU %   ● RAM %", bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8)
+        # 3. Interactive Telemetry Chart Card
+        chart_card = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        chart_card.pack(fill="x", pady=(0, 12))
+        ch_hdr = self._card_header(
+            chart_card.body,
+            "Live telemetry stream",
+            "Arahkan kursor pada grafik untuk melihat nilai presisi",
+            icon="activity",
+            accent=ACCENT,
         )
-        self.lbl_pulse_legend.pack(side="left")
+        SegmentedControl(
+            ch_hdr,
+            options=[("fps", "SurfaceFlinger FPS"), ("cpu", "Host CPU & RAM")],
+            variable=self._wave_mode,
+            command=self._set_chart_mode,
+            parent_bg=BG_SURFACE,
+            font=self.typo.caption_bold,
+            padx=9,
+            pady=4,
+        ).pack(side="right")
 
-        self.lbl_live_tag = tk.Label(pc_hdr, text="● LIVE", bg=C_CARD, fg=C_EMERALD, font=("Consolas", 8, "bold"))
-        self.lbl_live_tag.pack(side="right")
-
-        self.btn_mode_fps = self._btn(
-            pc_hdr, "Real FPS", lambda: self._set_pulse_mode("fps"), variant="secondary", padx=8, pady=2, font=("Segoe UI", 8)
+        self.dash_chart = InteractiveTelemetryChart(
+            chart_card.body,
+            height=158,
+            max_points=60,
+            y_max=240.0,
+            line_color=SUCCESS,
+            secondary_color=WARNING,
+            bg=BG_SURFACE,
+            unit=" fps",
+            mono_font=self.typo.mono_family,
         )
-        self.btn_mode_fps.pack(side="right", padx=(0, 10))
-        self.btn_mode_sys = self._btn(
-            pc_hdr, "CPU / RAM", lambda: self._set_pulse_mode("system"), variant="accent", padx=8, pady=2, font=("Segoe UI", 8)
+        self.dash_chart.pack(fill="x", pady=(2, 0))
+
+        # 4. Bottom Asymmetric Row: Quick FPS Cap (56%) + Session Feed (44%)
+        bot = tk.Frame(page, bg=BG_APP)
+        bot.pack(fill="x")
+        bot.columnconfigure(0, weight=56)
+        bot.columnconfigure(1, weight=44)
+
+        cap_card = RoundedCard(bot, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        cap_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self._card_header(cap_card.body, "Quick FPS cap", "Buka batas 240 FPS lewat bst.max_fps & config", icon="gauge", accent=ACCENT)
+
+        SegmentedControl(
+            cap_card.body,
+            options=[(v, f"{v}") for v in ("240", "300", "360", "480", "999")],
+            variable=self.var_fps,
+            parent_bg=BG_SURFACE,
+            font=self.typo.mono_sm,
+            padx=11,
+            pady=5,
+        ).pack(anchor="w", pady=(0, 10))
+
+        cap_act = tk.Frame(cap_card.body, bg=BG_SURFACE)
+        cap_act.pack(fill="x")
+        PillButton(
+            cap_act,
+            text="Terapkan FPS Cap Live",
+            command=self._action_apply_fps_only,
+            icons=self.icons,
+            icon="check",
+            variant="secondary",
+            parent_bg=BG_SURFACE,
+            height=32,
+        ).pack(side="left")
+
+        self.lbl_dash_abi = tk.Label(
+            cap_card.body,
+            text="Game ABI: memindai...",
+            bg=BG_SURFACE,
+            fg=TEXT_MUTED,
+            font=self.typo.mono_xs,
+            anchor="w",
         )
-        self.btn_mode_sys.pack(side="right", padx=(0, 4))
+        self.lbl_dash_abi.pack(fill="x", pady=(10, 0))
 
-        self.overview_chart = AreaPulseChart(pc, height=220, bg=C_CARD)
-        self.overview_chart.pack(fill="both", expand=True)
-
-        # Pipeline Ledger Card (6 Nodes)
-        pipe_card = self._card(r2, pad=16)
-        pipe_card.grid(row=0, column=1, sticky="nsew")
-        pl = pipe_card._inner  # type: ignore[attr-defined]
-
-        pl_hdr = tk.Frame(pl, bg=C_CARD)
-        pl_hdr.pack(fill="x", pady=(0, 10))
-        tk.Label(pl_hdr, text="Pipeline", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 10)).pack(side="left")
-        tk.Label(pl_hdr, text="6 NODES", bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8)).pack(side="right")
-
-        nodes = [
-            ("target", "Emulator Target", "HD-Player.exe · ADB Root"),
-            ("fps_cap", "SurfaceFlinger Cap", "bst.max_fps · real pacing"),
-            ("affinity", "Hybrid P-Core Pin", "SetProcessAffinityMask"),
-            ("vm", "VM Hypervisor", "BstkVMMgr · SpecCtrl / KVM"),
-            ("guest", "Android Guest", "AppOps + 17 Bloat Stripped"),
-            ("gpu", "RTX GPU & Thermal", "nvidia-smi · ACPI TZ"),
-        ]
-        for idx, (nid, title, mech) in enumerate(nodes):
-            row = tk.Frame(pl, bg=C_CARD)
-            row.pack(fill="x", pady=5)
-            dot = tk.Label(row, text="●", bg=C_CARD, fg=C_TEXT_MUTED, font=("Segoe UI", 7))
-            dot.pack(side="left", padx=(0, 8), anchor="n", pady=3)
-            txt = tk.Frame(row, bg=C_CARD)
-            txt.pack(side="left", fill="x", expand=True)
-            tk.Label(txt, text=title, bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 9), anchor="w").pack(fill="x")
-            tk.Label(txt, text=mech, bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 7), anchor="w").pack(fill="x")
-            val = tk.Label(row, text="--", bg=C_CARD, fg=C_TEXT_SUB, font=("Consolas", 8), anchor="e")
-            val.pack(side="right", padx=(6, 0))
-            self._pipeline_rows[nid] = (dot, val)
-            if idx < len(nodes) - 1:
-                tk.Frame(pl, bg="#151B26", height=1).pack(fill="x", pady=(2, 0))
-
-        # ---- ROW 3: 3 BOTTOM KPI TILES ----
-        r3 = tk.Frame(page, bg=C_BG)
-        r3.pack(fill="x")
-        r3.columnconfigure((0, 1, 2), weight=1)
-
-        def _kpi(col, cap, default_v, sub):
-            c = self._card(r3, pad=14)
-            c.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 10, 0))
-            inn = c._inner  # type: ignore[attr-defined]
-            tk.Label(inn, text=cap, bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8), anchor="w").pack(fill="x")
-            v = tk.Label(inn, text=default_v, bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 15), anchor="w")
-            v.pack(fill="x", pady=(4, 2))
-            s = tk.Label(inn, text=sub, bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8), anchor="w")
-            s.pack(fill="x")
-            return v, s
-
-        self.kpi_fps_val, self.kpi_fps_sub = _kpi(0, "REAL FPS CAP", "-- FPS", "bst.max_fps · SurfaceFlinger")
-        self.kpi_cpu_val, self.kpi_cpu_sub = _kpi(1, "P-CORE AFFINITY", "--", "SetProcessAffinityMask")
-        self.kpi_bloat_val, self.kpi_bloat_sub = _kpi(2, "ANDROID BLOAT", "--", "AppOps + 17 disabled")
+        feed_card = RoundedCard(bot, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        feed_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self._card_header(feed_card.body, "Session feed", "Aktivitas sistem terbaru", icon="terminal", accent=TEXT_SECONDARY)
+        self.lbl_mini_feed = tk.Label(
+            feed_card.body,
+            text="Menunggu aksi optimasi...",
+            bg=BG_SURFACE,
+            fg=TEXT_SECONDARY,
+            font=self.typo.mono_xs,
+            anchor="nw",
+            justify="left",
+            wraplength=310,
+        )
+        self.lbl_mini_feed.pack(fill="both", expand=True)
 
     # =========================================================================
-    # PAGE 2: FPS & ENGINE CONFIG
+    # TAB 2: ENGINE (bluestacks.conf)
     # =========================================================================
-    def _build_fps_page(self) -> None:
-        page = tk.Frame(self.page_host, bg=C_BG)
-        self._page_frames["fps"] = page
+    def _build_engine_tab(self) -> None:
+        page = tk.Frame(self.page_host, bg=BG_APP)
+        self._page_frames["engine"] = page
 
-        # Card 1: FPS Cap Unlocker
-        c1 = self._card(page, pad=18)
-        c1.pack(fill="x", pady=(0, 12))
-        b1 = c1._inner  # type: ignore[attr-defined]
+        grid = tk.Frame(page, bg=BG_APP)
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1), weight=1)
 
-        hdr1 = tk.Frame(b1, bg=C_CARD)
-        hdr1.pack(fill="x", pady=(0, 10))
-        tk.Label(hdr1, text="Real SurfaceFlinger FPS Cap Unlocker (>240 FPS)", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11)).pack(side="left")
-        self.lbl_fps_live = tk.Label(hdr1, text="Config: -- | Live bst.max_fps: --", bg=C_CARD, fg=C_ACCENT, font=("Consolas", 9))
-        self.lbl_fps_live.pack(side="right")
+        # Left: Feature Toggles
+        c_left = RoundedCard(grid, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        c_left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self._card_header(c_left.body, "Engine flags", "Konfigurasi aman di bluestacks.conf", icon="sliders", accent=ACCENT)
 
-        p_row = tk.Frame(b1, bg=C_CARD)
-        p_row.pack(fill="x", pady=(0, 12))
-        tk.Label(p_row, text="Target FPS:", bg=C_CARD, fg=C_TEXT_SUB, font=("Segoe UI", 9)).pack(side="left", padx=(0, 10))
-        for val in ("144", "240", "300", "360", "480", "999"):
-            self._btn(
-                p_row, val, lambda v=val: self._set_fps_preset(v), variant="secondary", padx=12, pady=5, font=("Consolas", 9, "bold")
-            ).pack(side="left", padx=3)
-
-        tk.Entry(
-            p_row,
-            textvariable=self.var_target_fps,
-            width=7,
-            bg=C_BG,
-            fg=C_ACCENT,
-            insertbackground=C_TEXT,
-            relief="flat",
-            highlightthickness=1,
-            highlightbackground=C_BORDER_HI,
-            font=("Consolas", 10, "bold"),
-            justify="center",
-        ).pack(side="left", padx=(10, 12), ipady=4)
-
-        self._btn(p_row, "Unlock FPS (Live + Config)", self._action_unlock_fps, variant="accent", padx=14, pady=6).pack(side="left")
-
-        self._toggle_row(
-            b1,
-            "Auto-Guard (5s Watchdog)",
-            "Otomatis jaga bst.max_fps & P-Core affinity jika ter-reset oleh MSI Settings",
-            self.var_auto_guard,
-            command=self._toggle_auto_guard,
+        self._switch_row(
+            c_left.body,
+            "Disable IMGD telemetry",
+            "Matikan layanan diagnostik & unggah log latar belakang MSI.",
+            self.var_disable_imgd,
+        )
+        self._switch_row(
+            c_left.body,
+            "Disable memory deduplication",
+            "Hindari pemindaian RAM periodik yang memicu micro-stutter.",
+            self.var_disable_dedup,
+        )
+        self._switch_row(
+            c_left.body,
+            "Strip UI bloat & promo",
+            "Nonaktifkan iklan overlay, notifikasi promo & game center.",
+            self.var_disable_bloat,
+        )
+        self._switch_row(
+            c_left.body,
+            "Quiet engine logs",
+            "Kurangi penulisan log disk saat bermain intensif.",
+            self.var_quiet_logs,
+        )
+        self._switch_row(
+            c_left.body,
+            "Disable gamepad polling",
+            "Hentikan polling controller jika bermain pakai keyboard & mouse.",
+            self.var_disable_gamepad,
             divider=False,
         )
 
-        # Card 2: bluestacks.conf Engine Tuning
-        c2 = self._card(page, pad=18)
-        c2.pack(fill="both", expand=True)
-        b2 = c2._inner  # type: ignore[attr-defined]
+        # Right: Graphics & Allocation
+        c_right = RoundedCard(grid, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        c_right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self._card_header(c_right.body, "Alokasi & renderer", "Profil optimal untuk RTX 3060 + 6 P-Core", icon="layers", accent=ACCENT)
 
-        tk.Label(b2, text="MSI App Player Engine Configuration (bluestacks.conf)", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 8))
+        def _seg_block(title: str, var: tk.StringVar, opts: List[Tuple[str, str]]) -> None:
+            tk.Label(c_right.body, text=title, bg=BG_SURFACE, fg=TEXT_SECONDARY, font=self.typo.caption_bold, anchor="w").pack(
+                fill="x", pady=(6, 4)
+            )
+            SegmentedControl(c_right.body, options=opts, variable=var, parent_bg=BG_SURFACE, font=self.typo.mono_xs, padx=9, pady=4).pack(
+                anchor="w", pady=(0, 6)
+            )
 
-        self._toggle_row(b2, "Matikan Image Detection (IMGD)", "Hapus overhead scan CRC tekstur per-frame (aman untuk keymap manual)", self.var_disable_imgd)
-        self._toggle_row(b2, "Matikan VM RAM Deduplication (mem_dedup=0)", "Hilangkan micro-stutter scanning halaman RAM VM di background", self.var_disable_mem_dedup)
-        self._toggle_row(b2, "Matikan Bloat Host (Ads, BlueStacksX, Discord, Telemetry)", "Nonaktifkan overlay iklan, store auto-boot, dan telemetry BlueStacks", self.var_disable_bloat)
-        self._toggle_row(b2, "Kurangi Verbose Logging (Player.log → *:E)", "Pangkas disk I/O nonstop ke Player.log saat main", self.var_quiet_logs)
-        self._toggle_row(b2, "Matikan Gamepad Polling", "Hemat polling controller khusus pemain Keyboard & Mouse", self.var_disable_gamepad, divider=False)
+        _seg_block("Graphics renderer", self.var_renderer, [("vlcn", "Vulkan"), ("gl", "OpenGL"), ("dx", "DirectX")])
+        _seg_block("ASTC texture decoding", self.var_astc, [("disabled", "Disabled"), ("software", "Software"), ("hardware", "Hardware")])
+        _seg_block("Alokasi vCPU", self.var_cpus, [("4", "4 Core"), ("6", "6 Core"), ("8", "8 Core")])
+        _seg_block("Alokasi RAM VM", self.var_ram, [("4096", "4 GB"), ("6144", "6 GB"), ("8192", "8 GB")])
 
-        sel_row = tk.Frame(b2, bg=C_CARD)
-        sel_row.pack(fill="x", pady=(14, 14))
-
-        def _drop(lbl, var, vals, w=9):
-            f = tk.Frame(sel_row, bg=C_CARD)
-            f.pack(side="left", padx=(0, 18))
-            tk.Label(f, text=lbl, bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8)).pack(anchor="w")
-            ttk.Combobox(f, textvariable=var, values=vals, state="readonly", width=w, style="Obsidian.TCombobox").pack(anchor="w", pady=(3, 0))
-
-        _drop("vCPU CORES", self.var_vcpu, ["4", "6", "8"], 8)
-        _drop("RAM (MB)", self.var_ram, ["4096", "6144", "8192"], 9)
-        _drop("RENDERER", self.var_renderer, ["vlcn", "gl"], 8)
-        _drop("ASTC DECODE (RTX=disabled)", self.var_astc, ["disabled", "hardware", "software"], 12)
-
-        btn_row = tk.Frame(b2, bg=C_CARD)
-        btn_row.pack(fill="x", side="bottom")
-        self._btn(btn_row, "Simpan Config (Auto-Backup)", self._action_save_config, variant="primary", padx=16, pady=8).pack(side="left")
-        self._btn(btn_row, "Restore Backup Asli", self._action_restore_config, variant="secondary", padx=14, pady=8).pack(side="left", padx=(8, 0))
-        self._btn(btn_row, "Restart MSI App Player", self._action_restart_emulator, variant="danger", padx=14, pady=8).pack(side="right")
+        self._hairline(c_right.body, pady=(10, 12))
+        btn_row = tk.Frame(c_right.body, bg=BG_SURFACE)
+        btn_row.pack(fill="x")
+        PillButton(
+            btn_row,
+            text="Simpan Konfigurasi",
+            command=lambda: self._action_save_config(restart=False),
+            icons=self.icons,
+            icon="check",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left", padx=(0, 8))
+        PillButton(
+            btn_row,
+            text="Simpan & Restart MSI",
+            command=lambda: self._action_save_config(restart=True),
+            icons=self.icons,
+            icon="refresh",
+            variant="secondary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left")
 
     # =========================================================================
-    # PAGE 3: CPU & VM CORE
+    # TAB 3: HARDWARE (HYBRID CPU P-CORE PINNING & VIRTUALBOX HYPERVISOR)
     # =========================================================================
-    def _build_hardware_page(self) -> None:
-        page = tk.Frame(self.page_host, bg=C_BG)
+    def _build_hardware_tab(self) -> None:
+        page = tk.Frame(self.page_host, bg=BG_APP)
         self._page_frames["hardware"] = page
 
-        # Card 1: Hybrid CPU P-Core Pinning + Visual Core Map
-        c1 = self._card(page, pad=18)
-        c1.pack(fill="x", pady=(0, 12))
-        b1 = c1._inner  # type: ignore[attr-defined]
+        # Top Full-Width CPU Topology Map
+        map_card = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        map_card.pack(fill="x", pady=(0, 12))
+        hdr = self._card_header(
+            map_card.body,
+            f"Topologi CPU: {self.topo.cpu_name}",
+            f"{self.topo.p_core_count} P-Core ({self.topo.p_thread_count}T) dan {self.topo.e_core_count} E-Core ({self.topo.e_thread_count}T) terdeteksi",
+            icon="cpu",
+            accent=ACCENT,
+        )
+        self.lbl_hw_gpu = tk.Label(hdr, text="GPU: memindai...", bg=BG_SURFACE, fg=TEXT_SECONDARY, font=self.typo.mono_xs)
+        self.lbl_hw_gpu.pack(side="right", anchor="n")
 
-        h1 = tk.Frame(b1, bg=C_CARD)
-        h1.pack(fill="x", pady=(0, 6))
-        self.lbl_cpu_brand = tk.Label(h1, text="Hybrid CPU Topology", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11))
-        self.lbl_cpu_brand.pack(side="left")
-        self.lbl_proc_state = tk.Label(h1, text="HD-Player.exe: --", bg=C_CARD, fg=C_ACCENT, font=("Consolas", 8))
-        self.lbl_proc_state.pack(side="right")
+        p_idx = _mask_indices(self.topo.p_all_threads_mask, self.topo.logical_count)
+        e_idx = _mask_indices(self.topo.e_cores_mask, self.topo.logical_count)
+        self.core_map = CoreMapWidget(map_card.body, p_idx, e_idx, bg=BG_SURFACE)
+        self.core_map.pack(fill="x", pady=(2, 0))
+        self.core_map.set_mask(self.topo.p_all_threads_mask if self.topo.is_hybrid else self.topo.all_mask)
 
-        self.core_map = CoreMapWidget(b1, height=82, bg=C_CARD)
-        self.core_map.pack(fill="x", pady=(4, 10))
+        # Bottom 2-Column Split: Affinity & Timer | VM Hypervisor & RTX
+        grid = tk.Frame(page, bg=BG_APP)
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1), weight=1)
 
-        ctrl_row = tk.Frame(b1, bg=C_CARD)
-        ctrl_row.pack(fill="x", pady=(0, 8))
-        for val, lbl in [
-            ("p_all", "P-Core Only (12T · 0x0FFF) [Rekomendasi]"),
-            ("p_phys", "P-Core Physical (6T · 0x0555)"),
-            ("all", "All Cores (Default)"),
-        ]:
-            tk.Radiobutton(
-                ctrl_row,
-                text=lbl,
-                variable=self.var_cpu_mode,
-                value=val,
-                command=self._update_core_map_preview,
-                bg=C_CARD,
-                fg=C_TEXT_SUB,
-                selectcolor=C_BG,
-                activebackground=C_CARD,
-                activeforeground=C_TEXT,
-                font=("Segoe UI", 9),
-                cursor="hand2",
-            ).pack(side="left", padx=(0, 14))
+        c_aff = RoundedCard(grid, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        c_aff.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self._card_header(c_aff.body, "CPU affinity & timer", "Kunci HD-Player.exe hanya di P-Core berkecepatan tinggi", icon="cpu", accent=ACCENT)
 
-        act1 = tk.Frame(b1, bg=C_CARD)
-        act1.pack(fill="x", pady=(4, 0))
-        tk.Label(act1, text="Priority:", bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8)).pack(side="left", padx=(0, 6))
-        ttk.Combobox(act1, textvariable=self.var_priority, values=["High", "Above Normal", "Normal"], state="readonly", width=13, style="Obsidian.TCombobox").pack(side="left", padx=(0, 12))
-        self._btn(act1, "Pin HD-Player Sekarang", self._action_pin_cpu, variant="accent", padx=14, pady=6).pack(side="left")
+        tk.Label(c_aff.body, text="Preset affinity", bg=BG_SURFACE, fg=TEXT_SECONDARY, font=self.typo.caption_bold, anchor="w").pack(
+            fill="x", pady=(2, 4)
+        )
+        SegmentedControl(
+            c_aff.body,
+            options=[("p_all", "All P-Threads"), ("p_phys", "Physical P"), ("all", "All Cores")],
+            variable=self.var_affinity,
+            command=lambda _v: self._update_core_preview(),
+            parent_bg=BG_SURFACE,
+            font=self.typo.mono_xs,
+            padx=9,
+            pady=4,
+        ).pack(anchor="w", pady=(0, 8))
 
-        t_wrap = tk.Frame(act1, bg=C_CARD)
-        t_wrap.pack(side="right")
-        tk.Label(t_wrap, text="1ms Timer Resolution  ", bg=C_CARD, fg=C_TEXT_SUB, font=("Segoe UI", 8)).pack(side="left")
-        ToggleSwitch(t_wrap, variable=self.var_timer_1ms, command=self._toggle_timer_res, bg=C_CARD).pack(side="left")
+        tk.Label(c_aff.body, text="Prioritas proses", bg=BG_SURFACE, fg=TEXT_SECONDARY, font=self.typo.caption_bold, anchor="w").pack(
+            fill="x", pady=(2, 4)
+        )
+        SegmentedControl(
+            c_aff.body,
+            options=[("high", "High"), ("above", "Above Normal"), ("normal", "Normal")],
+            variable=self.var_priority,
+            parent_bg=BG_SURFACE,
+            font=self.typo.mono_xs,
+            padx=9,
+            pady=4,
+        ).pack(anchor="w", pady=(0, 8))
 
-        # Card 2: Deep VirtualBox VM Hypervisor & RTX GPU
-        c2 = self._card(page, pad=18)
-        c2.pack(fill="both", expand=True)
-        b2 = c2._inner  # type: ignore[attr-defined]
+        self._switch_row(
+            c_aff.body,
+            "Timer resolution 1 ms",
+            "Aktifkan timeBeginPeriod(1) selama NitroCore berjalan untuk frame pacing rapat.",
+            self.var_timer_1ms,
+            command=self._on_timer_toggle,
+        )
+        self._switch_row(
+            c_aff.body,
+            "Auto-Guard setiap 3 detik",
+            "Otomatis mengunci ulang affinity jika HD-Player direstart.",
+            self.var_auto_guard,
+            command=self._on_guard_toggle,
+            divider=False,
+        )
 
-        tk.Label(b2, text="VirtualBox Hypervisor & NVIDIA RTX Pipeline", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 6))
-        self.lbl_vm_detail = tk.Label(b2, text="VM: memindai...", bg=C_CARD, fg=C_TEXT_SUB, font=("Consolas", 8), anchor="w")
-        self.lbl_vm_detail.pack(fill="x")
-        self.lbl_gpu_detail = tk.Label(b2, text="GPU: memindai...", bg=C_CARD, fg=C_TEXT_SUB, font=("Consolas", 8), anchor="w")
-        self.lbl_gpu_detail.pack(fill="x", pady=(2, 10))
+        PillButton(
+            c_aff.body,
+            text="Terapkan Affinity Sekarang",
+            command=self._action_apply_affinity,
+            icons=self.icons,
+            icon="check",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(fill="x", pady=(10, 0))
 
-        self._toggle_row(b2, "Matikan VirtualBox SpecCtrl & IBPB-on-VM-Entry", "Pangkas latensi barrier Spectre pada setiap VM-Exit OpenGL/Vulkan", self.var_vm_spec_ctrl_off)
-        self._toggle_row(b2, "Force Windows High-Performance GPU (HD-Player.exe)", "Kunci Windows Optimus agar HD-Player.exe selalu memakai RTX 3060", self.var_force_rtx_pref)
-        self._toggle_row(b2, "Override Paravirt Provider = KVM (Opsional)", "Aktifkan jika effective paravirt masih terbaca None", self.var_vm_paravirt_kvm, divider=False)
+        # Right: VirtualBox Hypervisor & RTX GPU
+        c_vm = RoundedCard(grid, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        c_vm.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self._card_header(c_vm.body, "Hypervisor & RTX GPU", "Patch VirtualBox VMM tanpa menyentuh file game", icon="layers", accent=ACCENT)
 
-        vm_btns = tk.Frame(b2, bg=C_CARD)
-        vm_btns.pack(fill="x", side="bottom", pady=(10, 0))
-        self._btn(vm_btns, "⚡ Patch VM Hypervisor", self._action_patch_vm, variant="primary", padx=14, pady=8).pack(side="left")
-        self._btn(vm_btns, "Restore VM Backup", self._action_restore_vm, variant="secondary", padx=12, pady=8).pack(side="left", padx=(8, 0))
-        self._btn(vm_btns, "Buka NVIDIA Control Panel", self._action_open_nvcp, variant="emerald", padx=12, pady=8).pack(side="right")
+        self.lbl_vm_summary = tk.Label(
+            c_vm.body,
+            text="VM status: memindai...",
+            bg=BG_SURFACE,
+            fg=TEXT_SECONDARY,
+            font=self.typo.mono_xs,
+            anchor="w",
+        )
+        self.lbl_vm_summary.pack(fill="x", pady=(0, 8))
+
+        self._switch_row(
+            c_vm.body,
+            "Matikan SpecCtrl & IBPB-on-VM-Entry",
+            "Pangkas overhead mitigasi Spectre saat transisi VM-Exit VirtualBox.",
+            self.var_vm_spec,
+        )
+        self._switch_row(
+            c_vm.body,
+            "Paravirt provider KVM",
+            "Aktifkan antarmuka paravirtualisasi KVM pada hypervisor MSI.",
+            self.var_vm_kvm,
+        )
+        self._switch_row(
+            c_vm.body,
+            "VT-x VPID & HPET Off",
+            "Kurangi flush TLB dan latensi timer perangkat keras tamu.",
+            self.var_vm_vpid,
+        )
+        self._switch_row(
+            c_vm.body,
+            "Force RTX High-Performance GPU",
+            "Arahkan HD-Player.exe ke GPU diskret NVIDIA via registry Windows.",
+            self.var_vm_gpu,
+            divider=False,
+        )
+
+        vm_btns = tk.Frame(c_vm.body, bg=BG_SURFACE)
+        vm_btns.pack(fill="x", pady=(10, 0))
+        PillButton(
+            vm_btns,
+            text="Patch VM & Launch",
+            command=self._action_patch_vm,
+            icons=self.icons,
+            icon="bolt",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left", padx=(0, 8))
+        PillButton(
+            vm_btns,
+            text="NVIDIA Panel",
+            command=self._action_open_nvcp,
+            icons=self.icons,
+            icon="external",
+            variant="secondary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left")
 
     # =========================================================================
-    # PAGE 4: ANDROID GUEST
+    # TAB 4: ANDROID (GUEST COMPOSITOR, KERNEL & REVERSIBLE DEBLOAT)
     # =========================================================================
-    def _build_android_page(self) -> None:
-        page = tk.Frame(self.page_host, bg=C_BG)
+    def _build_android_tab(self) -> None:
+        page = tk.Frame(self.page_host, bg=BG_APP)
         self._page_frames["android"] = page
 
-        # Card 1: Game ABI & Bloat Status
-        c1 = self._card(page, pad=18)
-        c1.pack(fill="x", pady=(0, 12))
-        b1 = c1._inner  # type: ignore[attr-defined]
+        # Top Card: ABI & Reversible Debloat Controls
+        top_c = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        top_c.pack(fill="x", pady=(0, 12))
+        self._card_header(
+            top_c.body,
+            "Guest Android & debloat aman",
+            "Nonaktifkan 17 paket latar belakang Android tanpa menyentuh Free Fire atau Play Services",
+            icon="smartphone",
+            accent=ACCENT,
+        )
 
-        tk.Label(b1, text="Android Guest & Free Fire Runtime Diagnostics", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 8))
-        self.lbl_abi_detail = tk.Label(b1, text="Free Fire ABI: memindai...", bg=C_CARD, fg=C_AMBER, font=("Consolas", 9, "bold"), anchor="w")
-        self.lbl_abi_detail.pack(fill="x", pady=(0, 4))
-        self.lbl_bloat_detail = tk.Label(b1, text="Bloat aktif di Android: memindai...", bg=C_CARD, fg=C_TEXT_SUB, font=("Consolas", 9), anchor="w")
-        self.lbl_bloat_detail.pack(fill="x")
-
-        # Card 2: Debloat & Compositor Tuning
-        c2 = self._card(page, pad=18)
-        c2.pack(fill="both", expand=True)
-        b2 = c2._inner  # type: ignore[attr-defined]
-
-        tk.Label(b2, text="Guest Compositor, Kernel & Permanent Debloat (100% Reversible)", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 10))
-
-        self._toggle_row(b2, "Matikan Animasi UI Android (0.0x)", "Hanya di dalam emulator Android, tidak menyentuh animasi Windows", self.var_android_anim_off)
-        self._toggle_row(b2, "Low-Latency SurfaceFlinger (latch_unsignaled=1)", "Mengurangi antrean komposisi frame di Android SurfaceFlinger", self.var_sf_low_latency)
-        self._toggle_row(b2, "Linux Kernel Guest Tuning", "swappiness=10, dirty=10/5, vfs_cache=50, rt_runtime=980ms, matikan WiFi/BLE scan", self.var_guest_kernel_tune, divider=False)
-
-        tk.Label(
-            b2,
-            text="Daftar Terlindungi (tidak pernah disentuh): com.dts.freefireth, com.dts.freefiremax, Google Play Services (GMS/GSF), Play Store.",
-            bg=C_CARD,
-            fg=C_EMERALD,
-            font=("Segoe UI", 8),
+        self.lbl_and_abi = tk.Label(
+            top_c.body,
+            text="Game ABI: memindai via ADB...",
+            bg=BG_SURFACE,
+            fg=TEXT_PRIMARY,
+            font=self.typo.mono_sm,
             anchor="w",
-        ).pack(fill="x", pady=(12, 0))
+        )
+        self.lbl_and_abi.pack(fill="x")
+        self.lbl_and_bloat = tk.Label(
+            top_c.body,
+            text="Bloatware aktif: memindai...",
+            bg=BG_SURFACE,
+            fg=TEXT_MUTED,
+            font=self.typo.caption,
+            anchor="w",
+        )
+        self.lbl_and_bloat.pack(fill="x", pady=(2, 12))
 
-        btns = tk.Frame(b2, bg=C_CARD)
-        btns.pack(fill="x", side="bottom", pady=(12, 0))
-        self._btn(btns, "Bersihkan Bloat + Tune Kernel", self._action_strip_guest, variant="emerald", padx=14, pady=8).pack(side="left")
-        self._btn(btns, "Deep Debloat Permanen (17 App)", self._action_perma_debloat, variant="primary", padx=14, pady=8).pack(side="left", padx=(8, 0))
-        self._btn(btns, "Restore 17 App Android", self._action_restore_android_pkgs, variant="secondary", padx=12, pady=8).pack(side="right")
+        b_row = tk.Frame(top_c.body, bg=BG_SURFACE)
+        b_row.pack(fill="x")
+        PillButton(
+            b_row,
+            text="Debloat Permanen (17 Paket)",
+            command=self._action_permanent_debloat,
+            icons=self.icons,
+            icon="trash",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left", padx=(0, 8))
+        PillButton(
+            b_row,
+            text="Strip RAM Sementara",
+            command=self._action_strip_bloat,
+            icons=self.icons,
+            icon="bolt",
+            variant="secondary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left", padx=(0, 8))
+        PillButton(
+            b_row,
+            text="Restore Semua Paket",
+            command=self._action_restore_android,
+            icons=self.icons,
+            icon="rotate-ccw",
+            variant="ghost",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(side="left")
+
+        # Bottom Card: Compositor & Kernel Tuning
+        tune_c = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        tune_c.pack(fill="x")
+        self._card_header(
+            tune_c.body,
+            "Compositor & kernel tuning",
+            "Terapkan langsung ke sesi Android aktif lewat HD-Adb resmi",
+            icon="sliders",
+            accent=ACCENT,
+        )
+
+        self._switch_row(
+            tune_c.body,
+            "Matikan animasi sistem Android",
+            "Set window, transition & animator duration scale ke 0.",
+            self.var_and_anim_off,
+        )
+        self._switch_row(
+            tune_c.body,
+            "SurfaceFlinger low-latency mode",
+            "Aktifkan debug.sf.latch_unsignaled & matikan hwui vsync delay.",
+            self.var_and_sf_lat,
+        )
+        self._switch_row(
+            tune_c.body,
+            "Guest Linux kernel VM tuning",
+            "Optimalkan vm.swappiness & sched_migration_cost di kernel tamu.",
+            self.var_and_kernel,
+        )
+        self._switch_row(
+            tune_c.body,
+            "Trim cache aplikasi non-game",
+            "Bersihkan cache sementara proses latar belakang yang boros memori.",
+            self.var_and_trim,
+            divider=False,
+        )
+
+        PillButton(
+            tune_c.body,
+            text="Terapkan Tuning Android Live",
+            command=self._action_apply_android,
+            icons=self.icons,
+            icon="check",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=34,
+        ).pack(anchor="w", pady=(10, 0))
 
     # =========================================================================
-    # PAGE 5: LIVE SURFACEFLINGER FPS & ACTIVITY LOG
+    # TAB 5: TELEMETRY (REAL SURFACEFLINGER PROBE & FULL ACTIVITY LOG)
     # =========================================================================
-    def _build_monitor_page(self) -> None:
-        page = tk.Frame(self.page_host, bg=C_BG)
-        self._page_frames["monitor"] = page
+    def _build_telemetry_tab(self) -> None:
+        page = tk.Frame(self.page_host, bg=BG_APP)
+        self._page_frames["telemetry"] = page
 
-        # Card 1: Real SurfaceFlinger FPS Monitor
-        c1 = self._card(page, pad=16)
-        c1.pack(fill="x", pady=(0, 12))
-        b1 = c1._inner  # type: ignore[attr-defined]
+        # Top Card: SurfaceFlinger Real FPS Telemetry
+        sf_card = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        sf_card.pack(fill="x", pady=(0, 12))
+        hdr = self._card_header(
+            sf_card.body,
+            "Real SurfaceFlinger frame telemetry",
+            "Membaca frameReadyTime asli dari compositor Android (read-only)",
+            icon="activity",
+            accent=SUCCESS,
+        )
+        self.lbl_mon_layer = tk.Label(hdr, text="Layer: belum terdeteksi", bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.mono_xs)
+        self.lbl_mon_layer.pack(side="right", anchor="n")
 
-        hdr = tk.Frame(b1, bg=C_CARD)
-        hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(hdr, text="Real SurfaceFlinger Frame Telemetry (Read-Only)", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 11), anchor="w").pack(fill="x")
-        self.lbl_mon_layer = tk.Label(hdr, text="Layer: --", bg=C_CARD, fg=C_TEXT_MUTED, font=("Consolas", 8), anchor="w")
-        self.lbl_mon_layer.pack(fill="x", pady=(2, 0))
+        # Flat 4-metric readout strip
+        m_row = tk.Frame(sf_card.body, bg=BG_SURFACE)
+        m_row.pack(fill="x", pady=(0, 10))
+        for c in (0, 2, 4, 6):
+            m_row.columnconfigure(c, weight=1)
 
-        kpis = tk.Frame(b1, bg=C_CARD)
-        kpis.pack(fill="x", pady=(0, 10))
-        kpis.columnconfigure((0, 1, 2, 3), weight=1)
+        def _m(col: int, title: str, color: str) -> tk.Label:
+            b = tk.Frame(m_row, bg=BG_SURFACE)
+            b.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 12, 12 if col < 6 else 0))
+            tk.Label(b, text=title, bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.caption, anchor="w").pack(fill="x")
+            l = tk.Label(b, text="--", bg=BG_SURFACE, fg=color, font=self.typo.metric_lg, anchor="w")
+            l.pack(fill="x")
+            return l
 
-        def _mbox(col, t, c):
-            f = tk.Frame(kpis, bg=C_BG, highlightbackground=C_BORDER, highlightthickness=1)
-            f.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 8, 0))
-            tk.Label(f, text=t, bg=C_BG, fg=C_TEXT_MUTED, font=("Consolas", 7)).pack(pady=(6, 0))
-            v = tk.Label(f, text="--", bg=C_BG, fg=c, font=("Consolas", 16, "bold"))
-            v.pack(pady=(0, 6))
-            return v
+        self.lbl_m_fps = _m(0, "Avg FPS", SUCCESS)
+        tk.Frame(m_row, bg=BORDER_SUBTLE, width=1).grid(row=0, column=1, sticky="ns", pady=2)
+        self.lbl_m_low = _m(2, "1% low FPS", WARNING)
+        tk.Frame(m_row, bg=BORDER_SUBTLE, width=1).grid(row=0, column=3, sticky="ns", pady=2)
+        self.lbl_m_ms = _m(4, "Frame time (ms)", ACCENT)
+        tk.Frame(m_row, bg=BORDER_SUBTLE, width=1).grid(row=0, column=5, sticky="ns", pady=2)
+        self.lbl_m_cap = _m(6, "Active cap", TEXT_PRIMARY)
 
-        self.lbl_m_fps = _mbox(0, "AVG FPS (REAL)", C_EMERALD)
-        self.lbl_m_low = _mbox(1, "1% LOW FPS", C_AMBER)
-        self.lbl_m_ms = _mbox(2, "FRAME TIME (ms)", C_ACCENT)
-        self.lbl_m_cap = _mbox(3, "ACTIVE CAP", C_TEXT)
-
-        self.fps_chart = AreaPulseChart(b1, height=170, bg=C_CARD)
-        self.fps_chart.configure_series(
-            max_y=300.0,
-            primary_color=C_EMERALD,
-            secondary_color=C_AMBER,
-            unit_suffix=" FPS",
-            empty_msg="Klik 'Start Live Monitor' atau 'Sample 1x' untuk membaca timestamp asli SurfaceFlinger",
+        self.fps_chart = InteractiveTelemetryChart(
+            sf_card.body,
+            height=155,
+            max_points=60,
+            y_max=240.0,
+            line_color=SUCCESS,
+            secondary_color=WARNING,
+            bg=BG_SURFACE,
+            unit=" fps",
+            mono_font=self.typo.mono_family,
         )
         self.fps_chart.pack(fill="x", pady=(0, 10))
 
-        m_btns = tk.Frame(b1, bg=C_CARD)
-        m_btns.pack(fill="x")
-        self.btn_toggle_mon = self._btn(m_btns, "▶ Start Live Monitor", self._toggle_monitor, variant="accent", padx=14, pady=6)
-        self.btn_toggle_mon.pack(side="left")
-        self._btn(m_btns, "Sample 1x", lambda: self._run_bg(self._sample_fps_once), variant="secondary", padx=12, pady=6).pack(side="left", padx=(8, 0))
-        self._btn(m_btns, "Reset Grafik", self.fps_chart.clear, variant="secondary", padx=12, pady=6).pack(side="right")
+        ctrl = tk.Frame(sf_card.body, bg=BG_SURFACE)
+        ctrl.pack(fill="x")
+        self.btn_mon_toggle = PillButton(
+            ctrl,
+            text="Start Live Monitor",
+            command=self._toggle_live_monitor,
+            icons=self.icons,
+            icon="play",
+            variant="primary",
+            parent_bg=BG_SURFACE,
+            height=32,
+        )
+        self.btn_mon_toggle.pack(side="left", padx=(0, 8))
+        PillButton(
+            ctrl,
+            text="Sample 1x",
+            command=lambda: self._run_bg(self._sample_fps_once),
+            icons=self.icons,
+            icon="activity",
+            variant="secondary",
+            parent_bg=BG_SURFACE,
+            height=32,
+        ).pack(side="left", padx=(0, 8))
+        PillButton(
+            ctrl,
+            text="Reset Grafik",
+            command=self._reset_charts,
+            icons=self.icons,
+            icon="rotate-ccw",
+            variant="ghost",
+            parent_bg=BG_SURFACE,
+            height=32,
+        ).pack(side="right")
 
-        # Card 2: Activity Log
-        c2 = self._card(page, pad=14)
-        c2.pack(fill="both", expand=True)
-        b2 = c2._inner  # type: ignore[attr-defined]
+        # Bottom Card: Activity Log
+        log_card = RoundedCard(page, bg=BG_SURFACE, parent_bg=BG_APP, padx=16, pady=14)
+        log_card.pack(fill="x")
+        lh = self._card_header(log_card.body, "Activity log", "Catatan lengkap seluruh operasi engine", icon="terminal", accent=TEXT_SECONDARY)
+        PillButton(
+            lh,
+            text="Bersihkan Log",
+            command=self._clear_log,
+            icons=self.icons,
+            icon="trash",
+            variant="ghost",
+            parent_bg=BG_SURFACE,
+            height=28,
+            padx=10,
+            font=self.typo.caption,
+        ).pack(side="right")
 
-        lh = tk.Frame(b2, bg=C_CARD)
-        lh.pack(fill="x", pady=(0, 6))
-        tk.Label(lh, text="Transparent Session Ledger & Activity Log", bg=C_CARD, fg=C_TEXT, font=("Segoe UI Semibold", 10)).pack(side="left")
-        self._btn(lh, "Clear Log", self._clear_log, variant="secondary", padx=10, pady=3, font=("Segoe UI", 8)).pack(side="right")
-
+        log_wrap = tk.Frame(log_card.body, bg=BG_CONTROL, highlightbackground=BORDER_SUBTLE, highlightthickness=1)
+        log_wrap.pack(fill="x")
         self.txt_log = tk.Text(
-            b2,
-            bg=C_BG,
-            fg=C_TEXT_SUB,
-            font=("Consolas", 8),
-            relief="flat",
+            log_wrap,
+            height=10,
+            bg=BG_CONTROL,
+            fg=TEXT_SECONDARY,
+            font=self.typo.mono_xs,
             bd=0,
-            wrap="word",
-            state="disabled",
-            highlightbackground=C_BORDER,
-            highlightthickness=1,
             padx=10,
             pady=8,
+            state="disabled",
+            wrap="word",
+            insertbackground=ACCENT,
         )
-        self.txt_log.pack(fill="both", expand=True)
-        self.txt_log.tag_configure("ok", foreground=C_EMERALD)
-        self.txt_log.tag_configure("warn", foreground=C_AMBER)
-        self.txt_log.tag_configure("err", foreground=C_CRIMSON)
-        self.txt_log.tag_configure("info", foreground=C_ACCENT)
+        self.txt_log.pack(fill="x")
+        self.txt_log.tag_configure("ok", foreground=SUCCESS)
+        self.txt_log.tag_configure("warn", foreground=WARNING)
+        self.txt_log.tag_configure("err", foreground=DANGER_TEXT)
+        self.txt_log.tag_configure("info", foreground=TEXT_SECONDARY)
 
     # =========================================================================
-    # LOGGING & THREAD HELPERS
+    # LOGGING & BACKGROUND RUNNER
     # =========================================================================
-    def _log(self, msg: str, tag: str = "") -> None:
-        ts = datetime.datetime.now().strftime("%H:%M:%S")
+    def _log(self, msg: str, tag: str = "info") -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
 
         def _append():
-            self.txt_log.configure(state="normal")
-            self.txt_log.insert("end", f"[{ts}] {msg}\n", tag)
-            self.txt_log.see("end")
-            self.txt_log.configure(state="disabled")
+            try:
+                self.txt_log.configure(state="normal")
+                self.txt_log.insert("end", line + "\n", tag)
+                self.txt_log.see("end")
+                self.txt_log.configure(state="disabled")
+                self._recent_logs.append(line if len(line) <= 56 else line[:53] + "...")
+                self._recent_logs = self._recent_logs[-5:]
+                self.lbl_mini_feed.configure(text="\n".join(self._recent_logs))
+            except (RuntimeError, tk.TclError):
+                pass
 
-        self.root.after(0, _append)
+        self._safe_after(0, _append)
 
     def _clear_log(self) -> None:
         self.txt_log.configure(state="normal")
         self.txt_log.delete("1.0", "end")
         self.txt_log.configure(state="disabled")
+        self._recent_logs.clear()
+        self.lbl_mini_feed.configure(text="Log dibersihkan.")
 
     def _run_bg(self, fn) -> None:
         threading.Thread(target=fn, daemon=True).start()
 
-    def _set_pipeline_node(self, nid: str, text: str, color: str) -> None:
-        if nid in self._pipeline_rows:
-            dot, val = self._pipeline_rows[nid]
-            dot.configure(fg=color)
-            val.configure(text=text, fg=color if color in (C_EMERALD, C_AMBER, C_CRIMSON) else C_TEXT_SUB)
-
     # =========================================================================
-    # LIVE SYSTEM PULSE (1 Hz LIGHTWEIGHT) & THERMAL POLL (5 s)
+    # LIVE PULSE (1 Hz) & THERMAL POLL (5 s)
     # =========================================================================
-    def _set_pulse_mode(self, mode: str) -> None:
-        self._pulse_mode = mode
-        if mode == "system":
-            self.btn_mode_sys.configure(bg=C_ACCENT, fg="#061018")
-            self.btn_mode_fps.configure(bg=C_CARD_ALT, fg=C_TEXT)
-            self.lbl_pulse_legend.configure(text="   ● CPU %   ● RAM %")
-            self.overview_chart.clear()
-            self.overview_chart.configure_series(
-                max_y=100.0, primary_color=C_ACCENT, secondary_color="#64748B", unit_suffix="%"
-            )
-        else:
-            self.btn_mode_fps.configure(bg=C_ACCENT, fg="#061018")
-            self.btn_mode_sys.configure(bg=C_CARD_ALT, fg=C_TEXT)
-            self.lbl_pulse_legend.configure(text="   ● REAL AVG FPS   ● 1% LOW")
-            self.overview_chart.clear()
-            self.overview_chart.configure_series(
-                max_y=300.0,
-                primary_color=C_EMERALD,
-                secondary_color=C_AMBER,
-                unit_suffix=" FPS",
-                empty_msg="Membaca timestamp SurfaceFlinger asli...",
-            )
-            if not self._monitor_running:
-                self._toggle_monitor()
-
     def _schedule_system_pulse(self) -> None:
+        if self._closed:
+            return
         cpu_pct = self.cpu_sampler.sample()
-        used_gb, total_gb, ram_pct = get_ram_usage()
+        ram_used, ram_total, ram_pct = get_ram_usage()
 
-        th = self._last_thermal
-        freq_str = f"{th.freq_ghz:.2f} GHz" if th.freq_ghz else "-- GHz"
-        temp_str = f"{th.temp_c}°C" if th.temp_c is not None else "--°C"
-        accent = C_ACCENT
-        if th.temp_c is not None:
-            if th.temp_c >= 85:
-                accent = C_CRIMSON
-            elif th.temp_c >= 76:
-                accent = C_AMBER
+        cpu_col = DANGER if cpu_pct >= 85 else (WARNING if cpu_pct >= 65 else ACCENT)
+        ram_col = DANGER if ram_pct >= 88 else (WARNING if ram_pct >= 75 else ACCENT)
 
-        self.ring_gauge.update_value(cpu_pct, "CPU LOAD", f"{freq_str} · {temp_str}", accent)
-        self.lbl_ram_foot.configure(text=f"{used_gb:.1f} / {total_gb:.1f} GB")
+        self.dock_cpu_val.configure(text=f"{cpu_pct:.0f}%", fg=cpu_col)
+        self.dock_cpu_bar.set_value(cpu_pct / 100.0, cpu_col)
+        self.dock_ram_val.configure(text=f"{ram_used:.1f} / {ram_total:.0f} GB")
+        self.dock_ram_bar.set_value(ram_pct / 100.0, ram_col)
+        self.dash_kpi_cpu.configure(text=f"{cpu_pct:.0f}", fg=cpu_col)
 
-        if self._pulse_mode == "system":
-            self.overview_chart.push(cpu_pct, ram_pct)
+        if self._wave_mode.get() == "cpu":
+            self.dash_chart.push(cpu_pct, ram_pct)
 
-        self._pulse_after_id = self.root.after(1000, self._schedule_system_pulse)
+        self._pulse_after_id = self._safe_after(1000, self._schedule_system_pulse)
 
     def _schedule_thermal_poll(self) -> None:
-        def _work():
-            self._last_thermal = query_cpu_clock_and_temp()
-
-        self._run_bg(_work)
-        self._thermal_after_id = self.root.after(5000, self._schedule_thermal_poll)
-
-    # =========================================================================
-    # INITIALIZATION & FULL STATUS REFRESH
-    # =========================================================================
-    def _sync_ui_from_instance(self) -> None:
-        inst = self.selected_instance
-        if not inst:
+        if self._closed:
             return
-        self.adb.set_port(inst.adb_port)
-        self.var_target_fps.set(str(inst.max_fps if inst.max_fps >= 144 else 300))
-        self.var_renderer.set(inst.graphics_renderer if inst.graphics_renderer in ("vlcn", "gl") else "vlcn")
-        self.var_astc.set("disabled")
-        self.var_vcpu.set(str(inst.cpus) if str(inst.cpus) in ("4", "6", "8") else "6")
-        self.var_ram.set(str(inst.ram_mb) if str(inst.ram_mb) in ("4096", "6144", "8192") else "8192")
+        self._run_bg(self._poll_thermal_and_gpu)
+        self._thermal_after_id = self._safe_after(5000, self._schedule_thermal_poll)
 
-    def _on_instance_changed(self, _e=None) -> None:
-        self.selected_instance = self._get_inst_by_label(self.var_instance.get())
-        self._sync_ui_from_instance()
-        self._log(f"Instance aktif: {self.selected_instance.name if self.selected_instance else '-'}", "info")
-        self._run_bg(self._refresh_status)
+    def _poll_thermal_and_gpu(self) -> None:
+        thm = query_cpu_clock_and_temp()
+        gpu = query_nvidia_gpu_status()
 
-    def _update_core_map_preview(self) -> None:
-        if not self.topology:
-            return
-        mask = self._get_selected_affinity_mask()
-        self.core_map.set_topology(self.topology.p_thread_count, self.topology.e_thread_count, mask)
-
-    def _initial_scan(self) -> None:
-        self._log(f"ShotBoost v{__version__} dimulai (0 DLL Injection, 0 Fake FPS).", "info")
-        self.topology = detect_cpu_topology()
-        topo = self.topology
-
-        def _set_cpu():
-            if topo.is_hybrid:
-                self.lbl_cpu_brand.configure(
-                    text=f"{topo.cpu_name}  ·  {topo.p_core_count} P-Core ({topo.p_thread_count}T) + {topo.e_core_count} E-Core"
+        def _apply():
+            if self._closed:
+                return
+            if thm and (thm.freq_ghz is not None or thm.temp_c is not None):
+                f_str = f"{thm.freq_ghz:.2f} GHz" if thm.freq_ghz else "-- GHz"
+                t_str = f"{thm.temp_c:.0f} C" if thm.temp_c else "-- C"
+                t_col = DANGER if (thm.temp_c or 0) >= 88 else (WARNING if (thm.temp_c or 0) >= 78 else SUCCESS)
+                self.dock_thm_val.configure(text=f"{f_str} / {t_str}", fg=t_col)
+                frac = min(1.0, (thm.temp_c or 45.0) / 100.0)
+                self.dock_thm_bar.set_value(frac, t_col)
+            if gpu:
+                g_col = SUCCESS if gpu.pstate == "P0" else ACCENT
+                self.dock_gpu_val.configure(text=f"{gpu.util_gpu_pct}% ({gpu.pstate})", fg=g_col)
+                self.dock_gpu_bar.set_value(gpu.util_gpu_pct / 100.0, g_col)
+                self.lbl_hw_gpu.configure(
+                    text=f"{gpu.name} | {gpu.clock_mhz} MHz ({gpu.pstate}) | {gpu.power_w:.0f}W"
                 )
-            else:
-                self.lbl_cpu_brand.configure(text=f"{topo.cpu_name}  ·  {topo.physical_core_count}C / {topo.logical_count}T")
-            self.core_map.set_topology(topo.p_thread_count, topo.e_thread_count, self._get_selected_affinity_mask())
 
-        self.root.after(0, _set_cpu)
+        self._safe_after(0, _apply)
+
+    # =========================================================================
+    # STATUS SCAN & SYNC
+    # =========================================================================
+    def _initial_scan(self) -> None:
+        self._log(f"NitroCore v{__version__} siap (0 DLL injection, 0 fake FPS).", "info")
+        if self.var_timer_1ms.get():
+            self.timer_guard.enable()
         self._refresh_status()
 
     def _refresh_status(self) -> None:
-        try:
-            if self.cfg.conf_path and self.cfg.conf_path.exists():
-                self.cfg.reload()
-                self.instances = self.cfg.list_instances()
-                if self.selected_instance:
-                    for i in self.instances:
-                        if i.name == self.selected_instance.name:
-                            self.selected_instance = i
-                            break
-        except Exception as exc:
-            self._log(f"Gagal baca bluestacks.conf: {exc}", "err")
+        self.cfg.reload()
+        self.instances = self.cfg.list_instances()
+        cur_name = self.var_instance.get()
+        inst = next((i for i in self.instances if i.name == cur_name), self.instances[0] if self.instances else None)
+        self.active_instance = inst
+        if inst:
+            self.adb.set_port(inst.adb_port)
 
-        procs = find_emulator_processes(("HD-Player.exe",))
-        adb_ok, _ = self.adb.connect()
-        root_ok = self.adb.check_root() if adb_ok else False
-        live_fps = self.adb.get_live_max_fps() if adb_ok else None
-        bloat = self.adb.inspect_guest_bloat() if adb_ok else GuestBloatSummary(0, 0.0, [])
-        ff_abi, ff_ver = self.adb.detect_game_abi() if adb_ok else (None, None)
-        vm_st: Optional[VmHypervisorStatus] = self.vm.inspect_vm(self.selected_instance.name) if self.selected_instance else None
-        gpu_st: Optional[NvidiaGpuStatus] = query_nvidia_gpu_status()
-        self._last_thermal = query_cpu_clock_and_temp()
+        procs = find_emulator_processes()
+        hd = next((p for p in procs if p.name.lower() == "hd-player.exe"), None)
+        vm_stat = self.vm.inspect_vm(inst.name) if inst else None
 
-        cfg_fps = self.selected_instance.max_fps if self.selected_instance else 0
-        inst_name = self.selected_instance.name if self.selected_instance else "Pie64"
+        ok_adb, _ = self.adb.connect()
+        live_cap = self.adb.get_live_max_fps() if ok_adb else None
+        bloat: Optional[GuestBloatSummary] = self.adb.inspect_guest_bloat() if ok_adb else None
+        abi_val, ver_val = self.adb.detect_game_abi("com.dts.freefireth") if ok_adb else (None, None)
+        if not abi_val and ok_adb:
+            abi_val, ver_val = self.adb.detect_game_abi("com.dts.freefiremax")
 
-        def _apply():
-            # Top status pill & Hero
-            if procs:
-                p = procs[0]
-                aff_hex = f"0x{p.affinity_mask:X}" if p.affinity_mask is not None else "N/A"
-                on_pcore = bool(
-                    self.topology
-                    and p.affinity_mask in (self.topology.p_all_threads_mask, self.topology.p_physical_only_mask)
-                )
-                self.lbl_top_pill.configure(
-                    text=f"● HD-Player PID {p.pid} · ADB {'ROOT' if root_ok else ('OK' if adb_ok else 'OFF')}",
-                    fg=C_EMERALD if root_ok else C_AMBER,
-                )
-                ready = on_pcore and (live_fps is not None and live_fps > 240)
-                self.hero_canvas.itemconfigure(
-                    self._hero_title_id, text="Engine boosted." if (ready or self._boost_applied_session) else "Engine stand-by."
-                )
-                self.hero_canvas.itemconfigure(
-                    self._hero_sub_id, text=f"● MSI App Player · {inst_name} · PID {p.pid} · {bloat.bloat_count} Bloat Active"
-                )
-                self.lbl_proc_state.configure(
-                    text=f"PID {p.pid} · {p.threads}T · {aff_hex} · {p.priority_label}",
-                    fg=C_EMERALD if on_pcore else C_AMBER,
-                )
-                self._set_pipeline_node("target", f"{inst_name} · {p.pid}", C_EMERALD)
-                self._set_pipeline_node("affinity", f"{aff_hex} · {p.priority_label}", C_EMERALD if on_pcore else C_AMBER)
-                self.kpi_cpu_val.configure(text=f"{aff_hex} · {p.priority_label}")
-                self.kpi_cpu_sub.configure(text="P-Core Isolated" if on_pcore else "Belum di-pin (All Cores)")
-                if self.topology and p.affinity_mask is not None:
-                    self.core_map.set_topology(self.topology.p_thread_count, self.topology.e_thread_count, p.affinity_mask)
+        def _update():
+            if self._closed:
+                return
+            banner = self._ambient_animators[0].canvas if self._ambient_animators else None
+            if hd:
+                if banner:
+                    banner.itemconfigure(self._dock_status_id, text=f"MSI Aktif (PID {hd.pid})", fill=SUCCESS)
+                    banner.itemconfigure(self._dock_sub_id, text=f"RAM {hd.ram_mb:.0f} MB | {hd.threads} threads | {hd.priority_label}")
+                self.mat_aff.configure(text=f"0x{hd.affinity_mask:04X}", fg=ACCENT)
+                self.core_map.set_mask(hd.affinity_mask)
             else:
-                self.lbl_top_pill.configure(text="● MSI App Player Offline", fg=C_TEXT_MUTED)
-                self.hero_canvas.itemconfigure(self._hero_title_id, text="Emulator offline.")
-                self.hero_canvas.itemconfigure(
-                    self._hero_sub_id, text=f"● Klik 'Smart Launch' untuk membuka {inst_name} + auto-boost"
-                )
-                self.lbl_proc_state.configure(text="HD-Player.exe tidak berjalan", fg=C_TEXT_MUTED)
-                self._set_pipeline_node("target", "Offline", C_TEXT_MUTED)
-                self._set_pipeline_node("affinity", "Stand-by", C_TEXT_MUTED)
-                self.kpi_cpu_val.configure(text="Offline")
+                if banner:
+                    banner.itemconfigure(self._dock_status_id, text="MSI App Player Standby", fill=TEXT_PRIMARY)
+                    banner.itemconfigure(self._dock_sub_id, text="Buka MSI atau klik Smart Launch")
+                self.mat_aff.configure(text="Standby", fg=TEXT_MUTED)
 
-            # FPS Cap
-            cap_val = live_fps if live_fps is not None else cfg_fps
-            self.lbl_fps_live.configure(text=f"Config: {cfg_fps} FPS  |  Live bst.max_fps: {live_fps if live_fps else 'N/A'}")
-            self.kpi_fps_val.configure(text=f"{cap_val} FPS")
-            self.kpi_fps_sub.configure(text=f"bst.max_fps · {'Unlocked >240' if cap_val > 240 else 'Stock cap'}")
-            self.lbl_m_cap.configure(text=str(cap_val))
-            self._set_pipeline_node("fps_cap", f"{cap_val} FPS", C_EMERALD if cap_val > 240 else C_AMBER)
+            cap_show = live_cap if live_cap is not None else (inst.max_fps if inst else None)
+            if cap_show is not None:
+                self.mat_fps.configure(text=f"{cap_show} FPS", fg=ACCENT if cap_show > 240 else TEXT_PRIMARY)
+                self.lbl_m_cap.configure(text=str(cap_show))
 
-            # VM Hypervisor
-            if vm_st:
-                sc_ok = vm_st.spec_ctrl_xml is False
-                pv_ok = "kvm" in vm_st.effective_paravirt.lower()
-                sc_lbl = "SpecCtrl OFF" if sc_ok else "SpecCtrl ON"
-                self.lbl_vm_detail.configure(
-                    text=f"VM {vm_st.instance}: {sc_lbl} · Paravirt={vm_st.effective_paravirt} · vCPU={vm_st.cpus} · LargePages={vm_st.large_pages}",
-                    fg=C_EMERALD if (sc_ok and pv_ok) else C_AMBER,
-                )
-                self._set_pipeline_node("vm", f"{'OFF' if sc_ok else 'ON'} · {vm_st.effective_paravirt}", C_EMERALD if (sc_ok and pv_ok) else C_AMBER)
-
-            # GPU & Thermal
-            th = self._last_thermal
-            t_txt = f"{th.temp_c}°C" if th.temp_c is not None else "--°C"
-            if gpu_st:
-                g_ok = gpu_st.pstate in ("P0", "P2")
-                self.lbl_gpu_detail.configure(
-                    text=f"GPU: {gpu_st.name} · {gpu_st.util_gpu_pct}% · {gpu_st.clock_mhz} MHz ({gpu_st.pstate}) · {gpu_st.power_w}W",
-                    fg=C_EMERALD if g_ok else C_AMBER,
-                )
-                hot = th.temp_c is not None and th.temp_c >= 85
-                self._set_pipeline_node(
-                    "gpu",
-                    f"{gpu_st.pstate} {gpu_st.clock_mhz}MHz · {t_txt}",
-                    C_CRIMSON if hot else (C_EMERALD if g_ok else C_AMBER),
+            if vm_stat:
+                sp_off = vm_stat.spec_ctrl_xml is False
+                self.mat_vm.configure(text="OFF (Fast)" if sp_off else "Default", fg=SUCCESS if sp_off else WARNING)
+                self.lbl_vm_summary.configure(
+                    text=f"VM {vm_stat.instance} | SpecCtrl={'OFF' if sp_off else 'ON'} | Paravirt={vm_stat.paravirt_provider} | vCPU={vm_stat.cpus}"
                 )
 
-            # Android Guest & ABI
-            if adb_ok:
-                self.kpi_bloat_val.configure(text=f"{bloat.bloat_count} Running")
-                self.kpi_bloat_sub.configure(text=f"{bloat.bloat_ram_mb:.0f} MB bloat · 17 disabled")
-                self._set_pipeline_node(
-                    "guest",
-                    f"{bloat.bloat_count} bloat ({bloat.bloat_ram_mb:.0f}MB)",
-                    C_EMERALD if bloat.bloat_count == 0 else C_AMBER,
+            if bloat:
+                self.mat_bloat.configure(
+                    text=f"{bloat.bloat_count} aktif" if bloat.bloat_count > 0 else "Bersih",
+                    fg=WARNING if bloat.bloat_count > 0 else SUCCESS,
                 )
-                top_b = ", ".join(f"{k.split('.')[-1]}({v:.0f}M)" for k, v in bloat.running_packages[:4])
-                self.lbl_bloat_detail.configure(
-                    text=f"Bloat aktif: {bloat.bloat_count} proses (~{bloat.bloat_ram_mb:.0f} MB){' [' + top_b + ']' if top_b else ' (BERSIH)'}",
-                    fg=C_EMERALD if bloat.bloat_count == 0 else C_AMBER,
+                self.lbl_and_bloat.configure(
+                    text=f"Bloatware berjalan: {bloat.bloat_count} proses ({bloat.bloat_ram_mb:.0f} MB RAM)"
                 )
             else:
-                self.kpi_bloat_val.configure(text="ADB Off")
-                self._set_pipeline_node("guest", "ADB Offline", C_TEXT_MUTED)
-                self.lbl_bloat_detail.configure(text="ADB belum terhubung, buka MSI App Player dulu.", fg=C_TEXT_MUTED)
+                self.mat_bloat.configure(text="ADB Off" if not ok_adb else "Bersih", fg=TEXT_MUTED)
 
-            if ff_abi:
-                is_x86 = "x86" in ff_abi.lower()
-                self.lbl_abi_detail.configure(
-                    text=f"Free Fire v{ff_ver or '?'} · ABI = {ff_abi}  [{'NATIVE x86' if is_x86 else 'ARM via Houdini'}]",
-                    fg=C_EMERALD if is_x86 else C_AMBER,
-                )
+            if abi_val:
+                abi_txt = f"Free Fire {ver_val or ''} | ABI: {abi_val}"
+                self.lbl_dash_abi.configure(text=abi_txt, fg=SUCCESS if "x86" in abi_val else WARNING)
+                self.lbl_and_abi.configure(text=abi_txt, fg=SUCCESS if "x86" in abi_val else WARNING)
             else:
-                self.lbl_abi_detail.configure(text="Free Fire ABI: tidak terbaca (ADB offline)", fg=C_TEXT_MUTED)
+                self.lbl_dash_abi.configure(text="Game ABI: buka MSI + ADB untuk deteksi", fg=TEXT_MUTED)
+                self.lbl_and_abi.configure(text="Game ABI: belum terdeteksi (pastikan ADB aktif)", fg=TEXT_MUTED)
 
-        self.root.after(0, _apply)
+        self._safe_after(0, _update)
 
     # =========================================================================
-    # ENGINE ACTIONS (ALL THREAD-SAFE)
+    # INTERACTIONS & ENGINE ACTIONS
     # =========================================================================
-    def _parse_target_fps(self) -> int:
-        try:
-            v = int(self.var_target_fps.get().strip())
-        except ValueError:
-            v = 300
-        v = max(60, min(999, v))
-        self.var_target_fps.set(str(v))
-        return v
+    def _on_instance_selected(self, name: str) -> None:
+        inst = next((i for i in self.instances if i.name == name), None)
+        if inst:
+            self.active_instance = inst
+            self.adb.set_port(inst.adb_port)
+            self.var_renderer.set(inst.graphics_renderer or "vlcn")
+            self.var_astc.set(inst.astc_mode or "disabled")
+            self.var_cpus.set(str(inst.cpus))
+            self.var_ram.set(str(inst.ram_mb))
+            self._log(f"Instance aktif dipindah ke {inst.name} (ADB {inst.adb_port}).", "info")
+            self._run_bg(self._refresh_status)
 
-    def _set_fps_preset(self, val: str) -> None:
-        self.var_target_fps.set(val)
+    def _set_chart_mode(self, mode: str) -> None:
+        self.dash_chart.clear()
+        if mode == "fps":
+            self.dash_chart.configure_scale(240.0, SUCCESS, WARNING, " fps")
+        else:
+            self.dash_chart.configure_scale(100.0, ACCENT, WARNING, "%")
 
-    def _get_selected_affinity_mask(self) -> int:
-        if not self.topology:
-            self.topology = detect_cpu_topology()
-        mode = self.var_cpu_mode.get()
-        if mode == "p_all":
-            return self.topology.p_all_threads_mask
-        if mode == "p_phys":
-            return self.topology.p_physical_only_mask
-        return self.topology.all_mask
+    def _reset_charts(self) -> None:
+        self.fps_chart.clear()
+        self.dash_chart.clear()
 
-    def _get_selected_priority(self) -> int:
-        return {
-            "High": HIGH_PRIORITY_CLASS,
-            "Above Normal": ABOVE_NORMAL_PRIORITY_CLASS,
-            "Normal": NORMAL_PRIORITY_CLASS,
-        }.get(self.var_priority.get(), HIGH_PRIORITY_CLASS)
+    def _selected_affinity_mask(self) -> int:
+        preset = self.var_affinity.get()
+        if preset == "p_all" and self.topo.p_all_threads_mask:
+            return self.topo.p_all_threads_mask
+        if preset == "p_phys" and self.topo.p_physical_only_mask:
+            return self.topo.p_physical_only_mask
+        return self.topo.all_mask
 
-    def _snapshot_config_opts(self, inst_name: str, target_fps: int) -> dict:
-        return dict(
-            instance=inst_name,
-            target_fps=target_fps,
-            disable_imgd=self.var_disable_imgd.get(),
-            disable_mem_dedup=self.var_disable_mem_dedup.get(),
-            disable_bloat_features=self.var_disable_bloat.get(),
-            quiet_logs=self.var_quiet_logs.get(),
-            disable_gamepad=self.var_disable_gamepad.get(),
-            cpus=int(self.var_vcpu.get()),
-            ram_mb=int(self.var_ram.get()),
-            renderer=self.var_renderer.get(),
-            astc_mode=self.var_astc.get(),
-        )
+    def _selected_priority(self) -> int:
+        p = self.var_priority.get()
+        if p == "high":
+            return HIGH_PRIORITY_CLASS
+        if p == "above":
+            return ABOVE_NORMAL_PRIORITY_CLASS
+        return NORMAL_PRIORITY_CLASS
 
-    def _action_full_boost(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            messagebox.showerror("Error", "Instance MSI App Player tidak ditemukan.")
+    def _update_core_preview(self) -> None:
+        self.core_map.set_mask(self._selected_affinity_mask())
+
+    def _on_timer_toggle(self) -> None:
+        if self.var_timer_1ms.get():
+            self.timer_guard.enable()
+            self._log("Timer resolution 1 ms diaktifkan.", "ok")
+        else:
+            self.timer_guard.disable()
+            self._log("Timer resolution dikembalikan ke default Windows.", "info")
+
+    def _on_guard_toggle(self) -> None:
+        if self.var_auto_guard.get():
+            self._guard_running = True
+            self._log("Auto-Guard aktif (cek affinity tiap 3 detik).", "ok")
+            self._schedule_guard()
+        else:
+            self._guard_running = False
+            if self._guard_after_id:
+                try:
+                    self.root.after_cancel(self._guard_after_id)
+                except Exception:
+                    pass
+                self._guard_after_id = None
+            self._log("Auto-Guard dimatikan.", "info")
+
+    def _schedule_guard(self) -> None:
+        if not self._guard_running or self._closed:
             return
-        target_fps = self._parse_target_fps()
-        mask = self._get_selected_affinity_mask()
-        prio = self._get_selected_priority()
-        anim_off = self.var_android_anim_off.get()
-        low_lat = self.var_sf_low_latency.get()
-        kernel_tune = self.var_guest_kernel_tune.get()
-        force_rtx = self.var_force_rtx_pref.get()
-        opts = self._snapshot_config_opts(inst.name, target_fps)
+        self._run_bg(lambda: pin_emulator_processes(self._selected_affinity_mask(), self._selected_priority(), include_service=False))
+        self._guard_after_id = self._safe_after(3000, self._schedule_guard)
+
+    def _action_apply_fps_only(self) -> None:
+        fps = int(self.var_fps.get())
+        inst = self.active_instance.name if self.active_instance else "Pie64"
 
         def _work():
-            self._log("========== SHOTBOOST FULL BOOST ==========", "info")
-            outcomes = pin_emulator_processes(mask, prio, include_service=False)
-            if outcomes:
-                for name, pid, ok, detail in outcomes:
-                    self._log(f"[CPU] {name} (PID {pid}): {detail}", "ok" if ok else "err")
-            else:
-                self._log("[CPU] HD-Player.exe belum berjalan (gunakan 'Smart Launch').", "warn")
-
-            if force_rtx:
-                ok_g, msg_g = self.vm.force_hd_player_dedicated_gpu()
-                self._log(f"[GPU] {msg_g}", "ok" if ok_g else "warn")
-
-            ok_l, msg_l = self.adb.set_live_max_fps(target_fps)
-            self._log(f"[FPS] {msg_l}", "ok" if ok_l else "warn")
-
-            ok_b, msg_b, _ = self.adb.strip_guest_bloat(trim_caches=True)
-            self._log(f"[ANDROID] {msg_b}", "ok" if ok_b else "warn")
-
-            ok_a, msg_a = self.adb.set_android_animations(enabled=not anim_off)
-            self._log(f"[ANDROID] {msg_a}", "ok" if ok_a else "warn")
-
-            ok_sf, msg_sf = self.adb.tune_surfaceflinger_latency(enable_low_latency=low_lat)
-            self._log(f"[ANDROID] {msg_sf}", "ok" if ok_sf else "warn")
-
-            if kernel_tune:
-                ok_k, msg_k = self.adb.tune_guest_kernel_vm()
-                self._log(f"[KERNEL] {msg_k}", "ok" if ok_k else "warn")
-
-            try:
-                updates = self.cfg.build_engine_optimization_map(**opts)
-                bak, changes = self.cfg.apply_updates(updates, backup_tag="shotboost")
-                self._log(f"[CONFIG] {len(changes)} opsi engine disimpan (backup: {bak.name}).", "ok")
-            except Exception as exc:
-                self._log(f"[CONFIG] Gagal simpan config: {exc}", "err")
-
-            self._boost_applied_session = True
-            self._log("SELESAI! Kamu boleh menutup ShotBoost sebelum mulai match.", "ok")
+            updates = {
+                f"bst.instance.{inst}.max_fps": str(fps),
+                f"bst.instance.{inst}.enable_high_fps": "1",
+            }
+            self.cfg.apply_updates(updates, backup_tag="fps_cap")
+            ok, msg = self.adb.set_live_max_fps(fps)
+            self._log(f"FPS cap -> {fps} ({'live OK' if ok else msg}).", "ok" if ok else "warn")
             self._refresh_status()
+
+        self._run_bg(_work)
+
+    def _action_full_boost(self) -> None:
+        fps = int(self.var_fps.get())
+        inst = self.active_instance.name if self.active_instance else "Pie64"
+        mask = self._selected_affinity_mask()
+        prio = self._selected_priority()
+
+        def _work():
+            self._log(f"Menjalankan Full Boost pada {inst} (target cap {fps} FPS)...", "info")
+            if self.var_timer_1ms.get():
+                self.timer_guard.enable()
+            res_pin = pin_emulator_processes(mask, prio, include_service=False)
+            if res_pin:
+                self._log(f"CPU Affinity 0x{mask:04X} + prioritas diterapkan ke {len(res_pin)} proses.", "ok")
+            else:
+                self._log("HD-Player.exe belum berjalan (pin akan aktif saat MSI dibuka).", "warn")
+
+            ok_adb, _ = self.adb.connect()
+            if ok_adb:
+                ok_fps, m_fps = self.adb.set_live_max_fps(fps)
+                self._log(f"Live bst.max_fps -> {fps}: {m_fps}", "ok" if ok_fps else "warn")
+                if self.var_and_anim_off.get():
+                    self.adb.set_android_animations(False)
+                if self.var_and_sf_lat.get():
+                    self.adb.tune_surfaceflinger_latency(True)
+                if self.var_and_kernel.get():
+                    self.adb.tune_guest_kernel_vm()
+                ok_b, m_b, _ = self.adb.strip_guest_bloat(trim_caches=self.var_and_trim.get())
+                self._log(f"Guest cleanup: {m_b}", "ok" if ok_b else "warn")
+            else:
+                self._log("ADB belum tersambung; tuning live Android dilewati.", "warn")
+
+            self._refresh_status()
+            self._log("Full Boost selesai.", "ok")
 
         self._run_bg(_work)
 
     def _action_smart_launch(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            return
-        target_fps = self._parse_target_fps()
-        mask = self._get_selected_affinity_mask()
-        prio = self._get_selected_priority()
+        inst = self.active_instance.name if self.active_instance else "Pie64"
+        fps = int(self.var_fps.get())
 
         def _work():
-            import time
-
-            self._log(f"[SMART LAUNCH] Menyiapkan {inst.name} (SpecCtrl=OFF + Auto-Boost)...", "info")
-            running = find_emulator_processes(("HD-Player.exe",))
-            if not running:
-                self.vm.force_hd_player_dedicated_gpu()
-                self.vm._run_vmmgr(["modifyvm", inst.name, "--spec-ctrl=off", "--ibpb-on-vm-entry=off"], timeout=8.0)
-                ok_l, msg_l = self.vm.launch_emulator(inst.name)
-                self._log(msg_l, "ok" if ok_l else "err")
-                if not ok_l:
-                    return
-                for _ in range(28):
-                    ok, _ = self.adb.connect()
-                    if ok:
-                        rc, out, _ = self.adb.shell("getprop sys.boot_completed", timeout=3.0)
-                        if rc == 0 and out.strip() == "1":
-                            break
-                    time.sleep(1.5)
-            for name, pid, ok, detail in pin_emulator_processes(mask, prio):
-                self._log(f"[CPU] {name} ({pid}): {detail}", "ok" if ok else "err")
-            _, m1 = self.adb.set_live_max_fps(target_fps)
-            _, m2 = self.adb.tune_surfaceflinger_latency(True)
-            _, m3 = self.adb.tune_guest_kernel_vm()
-            _, m4, _ = self.adb.strip_guest_bloat(True)
-            for m in (m1, m2, m3, m4):
-                self._log(m, "ok")
-            self._boost_applied_session = True
-            self._refresh_status()
-
-        self._run_bg(_work)
-
-    def _action_unlock_fps(self) -> None:
-        target = self._parse_target_fps()
-        inst = self.selected_instance
-        if not inst:
-            return
-
-        def _work():
-            ok_live, msg_live = self.adb.set_live_max_fps(target)
-            self._log(msg_live, "ok" if ok_live else "warn")
+            self._log(f"Memulai 1-Klik Smart Launch untuk {inst} (target {fps} FPS)...", "info")
             try:
-                pfx = f"bst.instance.{inst.name}."
-                bak, changes = self.cfg.apply_updates(
-                    {pfx + "max_fps": str(target), pfx + "enable_high_fps": "1", pfx + "enable_vsync": "0"},
-                    backup_tag="fps",
-                )
-                self._log(f"bluestacks.conf diperbarui ({len(changes)} perubahan, backup {bak.name}).", "ok")
+                smart_launch(instance=inst, target_fps=fps)
+                self._log("Smart Launch selesai! MSI berjalan dengan boost penuh.", "ok")
             except Exception as exc:
-                self._log(f"Gagal tulis bluestacks.conf: {exc}", "err")
+                self._log(f"Smart Launch gagal: {exc}", "err")
             self._refresh_status()
 
         self._run_bg(_work)
 
-    def _action_pin_cpu(self) -> None:
-        mask = self._get_selected_affinity_mask()
-        prio = self._get_selected_priority()
+    def _action_save_config(self, restart: bool = False) -> None:
+        inst = self.active_instance.name if self.active_instance else "Pie64"
+        fps = int(self.var_fps.get())
 
         def _work():
-            outcomes = pin_emulator_processes(mask, prio, include_service=False)
-            if not outcomes:
-                self._log("HD-Player.exe tidak ditemukan.", "warn")
-            for name, pid, ok, detail in outcomes:
-                self._log(f"{name} (PID {pid}): {detail}", "ok" if ok else "err")
+            updates = self.cfg.build_engine_optimization_map(
+                instance=inst,
+                target_fps=fps,
+                disable_imgd=self.var_disable_imgd.get(),
+                disable_mem_dedup=self.var_disable_dedup.get(),
+                disable_bloat_features=self.var_disable_bloat.get(),
+                quiet_logs=self.var_quiet_logs.get(),
+                disable_gamepad=self.var_disable_gamepad.get(),
+                cpus=int(self.var_cpus.get()),
+                ram_mb=int(self.var_ram.get()),
+                renderer=self.var_renderer.get(),
+                astc_mode=self.var_astc.get(),
+            )
+            if restart:
+                self.vm.stop_emulator_cleanly()
+                time.sleep(1.5)
+            self.cfg.apply_updates(updates, backup_tag="engine_save")
+            self._log(f"Konfigurasi bluestacks.conf disimpan ({len(updates)} kunci).", "ok")
+            if restart:
+                ok, msg = self.vm.launch_emulator(inst)
+                self._log(f"Restart MSI: {msg}", "ok" if ok else "err")
             self._refresh_status()
 
         self._run_bg(_work)
 
-    def _action_save_config(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            return
-        opts = self._snapshot_config_opts(inst.name, self._parse_target_fps())
+    def _action_apply_affinity(self) -> None:
+        mask = self._selected_affinity_mask()
+        prio = self._selected_priority()
 
         def _work():
-            try:
-                updates = self.cfg.build_engine_optimization_map(**opts)
-                bak, changes = self.cfg.apply_updates(updates, backup_tag="engine")
-                self._log(f"Config Engine disimpan ({len(changes)} berubah, backup {bak.name}).", "ok")
-                self._log("Restart MSI App Player sekali agar perubahan bluestacks.conf aktif.", "warn")
-            except Exception as exc:
-                self._log(f"Gagal simpan config: {exc}", "err")
-            self._refresh_status()
-
-        self._run_bg(_work)
-
-    def _action_restore_config(self) -> None:
-        if not messagebox.askyesno("Restore Backup Asli", "Kembalikan bluestacks.conf ke backup ORIGINAL?"):
-            return
-
-        def _work():
-            try:
-                restored = self.cfg.restore_backup()
-                self._log(f"Restore berhasil dari {restored.name}", "ok")
-            except Exception as exc:
-                self._log(f"Gagal restore: {exc}", "err")
-            self._refresh_status()
-
-        self._run_bg(_work)
-
-    def _action_restore_all(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            return
-        if not messagebox.askyesno(
-            "Full Restore (Lepas Semua Setting ShotBoost)",
-            "Kembalikan SEMUA setting ShotBoost ke 100% bawaan pabrik?\n\n"
-            "1. Aktifkan kembali seluruh 17 paket Android, AppOps, & animasi 1.0x\n"
-            "2. Restore bluestacks.conf ORIGINAL\n"
-            "3. Restore VM Pie64.bstk ORIGINAL (HD-Player akan ditutup)\n"
-            "4. Hapus registry GPU Preference HD-Player.exe",
-        ):
-            return
-
-        def _work():
-            self._log("========== FULL RESTORE ALL (STOCK) ==========", "warn")
-            ok_adb, _ = self.adb.connect()
-            if ok_adb:
-                ok_p, msg_p = self.adb.restore_android_packages()
-                self._log(f"[ANDROID] {msg_p}", "ok" if ok_p else "err")
+            res = pin_emulator_processes(mask, prio, include_service=False)
+            if res:
+                self._log(f"Affinity 0x{mask:04X} diterapkan ke {len(res)} proses.", "ok")
             else:
-                self._log("[ANDROID] ADB offline: nyalakan MSI dulu jika ingin restore 17 app Android.", "warn")
-
-            ok_vm, msg_vm = self.vm.restore_bstk(inst.name)
-            self._log(f"[VM] {msg_vm}", "ok" if ok_vm else "warn")
-
-            try:
-                restored = self.cfg.restore_backup()
-                self._log(f"[CONFIG] Restore berhasil dari {restored.name}", "ok")
-            except Exception as exc:
-                self._log(f"[CONFIG] Gagal restore: {exc}", "err")
-
-            ok_g, msg_g = self.vm.clear_hd_player_gpu_preference()
-            self._log(f"[GPU] {msg_g}", "ok" if ok_g else "warn")
-
-            self._boost_applied_session = False
-            self._log("SELESAI! Semua setting ShotBoost sudah dilepas. Buka MSI App Player manual untuk kondisi 100% stock.", "ok")
+                self._log("HD-Player.exe tidak ditemukan (buka MSI terlebih dahulu).", "warn")
             self._refresh_status()
-
-        self._run_bg(_work)
-
-    def _action_restart_emulator(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            return
-        if not messagebox.askyesno("Restart MSI App Player", f"Restart HD-Player.exe ({inst.name}) sekarang?"):
-            return
-
-        def _work():
-            install = find_install_dir()
-            exe = (install / "HD-Player.exe") if install else None
-            if not exe or not exe.exists():
-                self._log("HD-Player.exe tidak ditemukan.", "err")
-                return
-            subprocess.run(["taskkill", "/F", "/IM", "HD-Player.exe"], capture_output=True, creationflags=0x08000000)
-            subprocess.Popen([str(exe), "--instance", inst.name], creationflags=0x00000008)
-            self._log(f"MSI App Player ({inst.name}) dijalankan ulang.", "info")
-            self.root.after(6000, lambda: self._run_bg(self._refresh_status))
 
         self._run_bg(_work)
 
     def _action_patch_vm(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            return
-        if not messagebox.askyesno(
-            "Patch VM Hypervisor",
-            f"Stop sementara HD-Player.exe, patch {inst.name} (SpecCtrl=OFF), lalu jalankan ulang?",
-        ):
-            return
-        sc_off = self.var_vm_spec_ctrl_off.get()
-        pv_kvm = self.var_vm_paravirt_kvm.get()
-        force_rtx = self.var_force_rtx_pref.get()
+        inst = self.active_instance.name if self.active_instance else "Pie64"
 
         def _work():
-            if force_rtx:
-                _, mg = self.vm.force_hd_player_dedicated_gpu()
-                self._log(mg, "ok")
-            ok, logs = self.vm.apply_deep_vm_patch(
-                instance=inst.name,
-                disable_spec_ctrl=sc_off,
-                enable_paravirt_kvm=pv_kvm,
-                enable_vpid_ux=False,
-                disable_hpet=False,
+            self._log(f"Menerapkan patch VirtualBox VM pada {inst}...", "info")
+            ok, msgs = self.vm.apply_deep_vm_patch(
+                instance=inst,
+                disable_spec_ctrl=self.var_vm_spec.get(),
+                enable_paravirt_kvm=self.var_vm_kvm.get(),
+                enable_vpid_ux=self.var_vm_vpid.get(),
+                disable_hpet=self.var_vm_vpid.get(),
                 stop_if_running=True,
                 relaunch_after=True,
             )
-            for ln in logs:
-                self._log(f"[VM] {ln}", "ok" if ok else "warn")
-            self.root.after(7000, lambda: self._run_bg(self._refresh_status))
-
-        self._run_bg(_work)
-
-    def _action_restore_vm(self) -> None:
-        inst = self.selected_instance
-        if not inst:
-            return
-        if not messagebox.askyesno("Restore VM Backup", f"Kembalikan {inst.name}.bstk ke ORIGINAL?"):
-            return
-
-        def _work():
-            ok, msg = self.vm.restore_bstk(inst.name)
-            self._log(msg, "ok" if ok else "err")
+            for m in msgs:
+                self._log(m, "ok" if ok else "warn")
+            if self.var_vm_gpu.get():
+                ok_g, mg = self.vm.force_hd_player_dedicated_gpu()
+                self._log(mg, "ok" if ok_g else "warn")
             self._refresh_status()
 
         self._run_bg(_work)
@@ -1551,142 +1570,141 @@ class ShotBoostApp:
     def _action_open_nvcp(self) -> None:
         ok, msg = open_nvidia_control_panel()
         self._log(msg, "ok" if ok else "warn")
-        messagebox.showinfo(
-            "Setting NVIDIA Control Panel (HD-Player.exe)",
-            "Program Settings → HD-Player.exe:\n"
-            "• Power management mode → Prefer maximum performance\n"
-            "• Threaded optimization → On\n"
-            "• Vertical sync → Off\n"
-            "• Low Latency Mode → Off (JANGAN Ultra!)",
-        )
 
-    def _action_strip_guest(self) -> None:
-        anim_off = self.var_android_anim_off.get()
-        low_lat = self.var_sf_low_latency.get()
-        kt = self.var_guest_kernel_tune.get()
-
-        def _work():
-            ok, msg, _ = self.adb.strip_guest_bloat(True)
-            self._log(msg, "ok" if ok else "err")
-            _, ma = self.adb.set_android_animations(enabled=not anim_off)
-            self._log(ma, "ok")
-            _, msf = self.adb.tune_surfaceflinger_latency(low_lat)
-            self._log(msf, "ok")
-            if kt:
-                _, mk = self.adb.tune_guest_kernel_vm()
-                self._log(mk, "ok")
-            self._refresh_status()
-
-        self._run_bg(_work)
-
-    def _action_perma_debloat(self) -> None:
-        if not messagebox.askyesno(
-            "Deep Android Debloat (Reversible)",
-            "Nonaktifkan permanen 17 bloatware Android + AppOps background silencer untuk Play Store/Chrome?\n"
-            "Free Fire, GMS, & Play Store tetap 100% aman dan bisa dikembalikan kapan saja.",
-        ):
-            return
-
+    def _action_permanent_debloat(self) -> None:
         def _work():
             ok, msg = self.adb.apply_permanent_android_debloat()
-            self._log(msg, "ok" if ok else "err")
+            self._log(msg, "ok" if ok else "warn")
             self._refresh_status()
 
         self._run_bg(_work)
 
-    def _action_restore_android_pkgs(self) -> None:
-        if not messagebox.askyesno("Restore 17 App Android", "Aktifkan kembali seluruh 17 paket Android & AppOps?"):
-            return
+    def _action_strip_bloat(self) -> None:
+        def _work():
+            ok, msg, _ = self.adb.strip_guest_bloat(trim_caches=self.var_and_trim.get())
+            self._log(msg, "ok" if ok else "warn")
+            self._refresh_status()
 
+        self._run_bg(_work)
+
+    def _action_restore_android(self) -> None:
         def _work():
             ok, msg = self.adb.restore_android_packages()
-            self._log(msg, "ok" if ok else "err")
+            self._log(msg, "ok" if ok else "warn")
             self._refresh_status()
 
         self._run_bg(_work)
 
-    # =========================================================================
-    # TOGGLES & LIVE SURFACEFLINGER MONITOR
-    # =========================================================================
-    def _toggle_timer_res(self) -> None:
-        if self.var_timer_1ms.get():
-            ok = self.timer_guard.enable()
-            self._log("1ms Windows multimedia timer AKTIF." if ok else "Gagal set timer.", "ok" if ok else "warn")
-        else:
-            self.timer_guard.disable()
-            self._log("Timer resolution dikembalikan ke default.", "info")
+    def _action_apply_android(self) -> None:
+        def _work():
+            ok_adb, msg_adb = self.adb.connect()
+            if not ok_adb:
+                self._log(f"ADB gagal tersambung: {msg_adb}", "err")
+                return
+            if self.var_and_anim_off.get():
+                ok, m = self.adb.set_android_animations(False)
+                self._log(m, "ok" if ok else "warn")
+            if self.var_and_sf_lat.get():
+                ok, m = self.adb.tune_surfaceflinger_latency(True)
+                self._log(m, "ok" if ok else "warn")
+            if self.var_and_kernel.get():
+                ok, m = self.adb.tune_guest_kernel_vm()
+                self._log(m, "ok" if ok else "warn")
+            ok_b, m_b, _ = self.adb.strip_guest_bloat(trim_caches=self.var_and_trim.get())
+            self._log(m_b, "ok" if ok_b else "warn")
+            self._refresh_status()
 
-    def _toggle_auto_guard(self) -> None:
-        self._guard_running = self.var_auto_guard.get()
-        if self._guard_running:
-            self._log("Auto-Guard aktif (interval 5 dtk).", "info")
-            self._schedule_guard()
-        elif self._guard_after_id:
-            self.root.after_cancel(self._guard_after_id)
-            self._guard_after_id = None
+        self._run_bg(_work)
 
-    def _schedule_guard(self) -> None:
-        if not self._guard_running:
+    def _action_restore_all(self) -> None:
+        if not messagebox.askyesno(
+            "Restore All (Stock)",
+            "Kembalikan semua konfigurasi bluestacks.conf, VM .bstk, paket Android, GPU preference, dan CPU affinity ke kondisi bawaan pabrik?",
+        ):
             return
-        target = self._parse_target_fps()
-        mask = self._get_selected_affinity_mask()
-        prio = self._get_selected_priority()
+        inst = self.active_instance.name if self.active_instance else "Pie64"
 
-        def _tick():
-            for p in find_emulator_processes(("HD-Player.exe",)):
-                if p.affinity_mask != mask:
-                    pin_emulator_processes(mask, prio)
-                    self._log(f"[Auto-Guard] Re-pinned HD-Player.exe ke 0x{mask:X}", "ok")
-            cur = self.adb.get_live_max_fps()
-            if cur is not None and cur != target:
-                ok, msg = self.adb.set_live_max_fps(target)
-                if ok:
-                    self._log(f"[Auto-Guard] {msg}", "ok")
+        def _work():
+            self._log("Memulai Restore All ke pengaturan bawaan...", "warn")
+            if self.adb.connect()[0]:
+                ok_a, m_a = self.adb.restore_android_packages()
+                self._log(m_a, "ok" if ok_a else "warn")
+                self.adb.set_android_animations(True)
+                self.adb.tune_surfaceflinger_latency(False)
+                self.adb.set_live_max_fps(240)
+            self.vm.stop_emulator_cleanly()
+            time.sleep(1.5)
+            baks = self.cfg.list_backups()
+            if baks:
+                self.cfg.restore_backup(baks[-1])
+                self._log(f"bluestacks.conf dipulihkan dari {baks[-1].name}.", "ok")
+            ok_v, mv = self.vm.restore_bstk(inst)
+            self._log(mv, "ok" if ok_v else "warn")
+            ok_g, mg = self.vm.clear_hd_player_gpu_preference()
+            self._log(mg, "ok" if ok_g else "warn")
+            self.timer_guard.disable()
+            self._refresh_status()
+            self._log("Restore All selesai. Silakan buka ulang MSI App Player.", "ok")
 
-        self._run_bg(_tick)
-        self._guard_after_id = self.root.after(5000, self._schedule_guard)
+        self._run_bg(_work)
 
-    def _toggle_monitor(self) -> None:
-        self._monitor_running = not self._monitor_running
-        if self._monitor_running:
-            self.btn_toggle_mon.configure(text="⏹ Stop Live Monitor", bg="#2A1219", fg="#FDA4AF")
-            self._log("Live SurfaceFlinger FPS Monitor aktif (1.2 dtk, read-only).", "info")
+    # =========================================================================
+    # REAL SURFACEFLINGER LIVE FPS MONITOR
+    # =========================================================================
+    def _toggle_live_monitor(self) -> None:
+        if not self._monitor_running:
+            self._monitor_running = True
+            self.btn_mon_toggle.set_state(text="Stop Live Monitor", variant="danger", icon="stop")
+            self.btn_dash_mon.set_state(text="Stop Live FPS", variant="danger", icon="stop")
+            self._log("Live SurfaceFlinger FPS Monitor dimulai.", "info")
             self._schedule_monitor()
         else:
-            self.btn_toggle_mon.configure(text="▶ Start Live Monitor", bg=C_ACCENT, fg="#061018")
+            self._monitor_running = False
+            self.btn_mon_toggle.set_state(text="Start Live Monitor", variant="primary", icon="play")
+            self.btn_dash_mon.set_state(text="Start Live FPS", variant="secondary", icon="activity")
             if self._monitor_after_id:
-                self.root.after_cancel(self._monitor_after_id)
+                try:
+                    self.root.after_cancel(self._monitor_after_id)
+                except Exception:
+                    pass
                 self._monitor_after_id = None
             self._log("Live FPS Monitor dihentikan.", "info")
 
     def _schedule_monitor(self) -> None:
-        if not self._monitor_running:
+        if not self._monitor_running or self._closed:
             return
         self._run_bg(self._sample_fps_once)
-        self._monitor_after_id = self.root.after(1200, self._schedule_monitor)
+        self._monitor_after_id = self._safe_after(1200, self._schedule_monitor)
 
     def _sample_fps_once(self) -> None:
         sample: Optional[FpsSample] = self.adb.measure_surfaceflinger_fps()
         live_cap = self.adb.get_live_max_fps()
 
         def _update():
+            if self._closed:
+                return
             if live_cap is not None:
                 self.lbl_m_cap.configure(text=str(live_cap))
+                self.mat_fps.configure(text=f"{live_cap} FPS")
             if sample:
                 self.lbl_m_fps.configure(text=f"{sample.avg_fps:.0f}")
                 self.lbl_m_low.configure(text=f"{sample.low_1pct_fps:.0f}")
                 self.lbl_m_ms.configure(text=f"{sample.frame_time_ms:.1f}")
+                self.dash_kpi_fps.configure(text=f"{sample.avg_fps:.0f}")
+                self.dash_kpi_low.configure(text=f"{sample.low_1pct_fps:.0f}")
+                self.dash_kpi_ms.configure(text=f"{sample.frame_time_ms:.1f}")
                 short = sample.layer_name if len(sample.layer_name) <= 52 else sample.layer_name[:49] + "..."
                 self.lbl_mon_layer.configure(text=f"Layer: {short}")
                 self.fps_chart.push(sample.avg_fps, sample.low_1pct_fps)
-                if self._pulse_mode == "fps":
-                    self.overview_chart.push(sample.avg_fps, sample.low_1pct_fps)
+                if self._wave_mode.get() == "fps":
+                    self.dash_chart.push(sample.avg_fps, sample.low_1pct_fps)
             else:
-                self.lbl_mon_layer.configure(text="Layer: belum ada frame aktif (buka game di emulator)")
+                self.lbl_mon_layer.configure(text="Layer: belum ada frame aktif (buka game)")
 
-        self.root.after(0, _update)
+        self._safe_after(0, _update)
 
     def _on_close(self) -> None:
+        self._closed = True
         self._monitor_running = False
         self._guard_running = False
         for anim in self._ambient_animators:
@@ -1705,13 +1723,11 @@ def launch_gui() -> None:
     _enable_dpi_awareness()
     root = tk.Tk()
     try:
-        import sys
-        from pathlib import Path
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-        ico = base / "ShotBoost.ico"
+        ico = base / "NitroCore.ico"
         if ico.exists():
             root.iconbitmap(default=str(ico))
     except Exception:
         pass
-    ShotBoostApp(root)
+    NitroCoreApp(root)
     root.mainloop()
