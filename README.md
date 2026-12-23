@@ -65,13 +65,13 @@ Contoh pengukuran pada satu perangkat uji: **HP Victus 16** (Intel Core i7-12700
 
 ---
 
-## Fitur per Tab (v5.0 Void Cockpit)
+## Fitur per Tab (v5.0 Finex Void Console)
 
-1. **Dashboard:** Kokpit 3 kolom dengan **Speedometer Gauge 270 derajat** (live Real FPS / Host CPU), 3 kartu metrik **Sparkline** (`FPS / CPU`, `Host Memory`, `Frame / Temp`), tombol **`Boost Engine Live`**, **`Smart Launch`**, **`LIVE FPS PROBE`**, **`Restore All (Stock)`**, Quick FPS Cap (`240` sampai `999`), grafik hover crosshair, dan Session Feed.
+1. **Dashboard:** Header kapsul mengambang (`Dashboard`, `Engine`, `Hardware`, `Android`, `Telemetry`), status pill `Online / Standby`, kokpit 3 kolom dengan **Speedometer Cyan Arc 270 derajat**, 3 kartu sparkline (`FPS / CPU`, `HOST MEMORY`, `FRAME / TEMP`), tombol full-pill (`Boost Engine Live`, `Smart Launch`, `LIVE FPS PROBE`, `Restore All`), Quick FPS Cap (`240` sampai `999`), serta grafik interaktif hover crosshair.
 2. **Engine:** Toggle optimasi aman `bluestacks.conf`, pilihan `Renderer` (`Vulkan / OpenGL / DirectX`), `ASTC`, `vCPU`, `RAM VM`, serta tombol simpan & restart MSI otomatis dengan auto-backup (`backups/bluestacks.conf.ORIGINAL.bak`).
 3. **Hardware:** Peta visual Intel Hybrid CPU (P-Core vs E-Core), preset affinity & prioritas `HD-Player.exe`, `1ms Timer Resolution`, `Auto-Guard 3s`, patch VirtualBox VM (`SpecCtrl OFF`, backup `Pie64.bstk.ORIGINAL.bak`), dan shortcut NVIDIA Control Panel.
 4. **Android:** Detektor ABI Free Fire / Free Fire MAX, **Debloat Permanen (17 Paket)**, **Strip RAM Sementara**, **Restore Semua Paket**, serta tuning SurfaceFlinger dan kernel Linux guest.
-5. **Telemetry:** Monitor FPS read-only SurfaceFlinger dengan hover crosshair dan Activity Log lengkap.
+5. **Telemetry:** Monitor FPS read-only SurfaceFlinger (`AVG FPS`, `1% LOW FPS`, `FRAME TIME`, `ACTIVE CAP`) dengan hover crosshair dan Activity Log lengkap.
 
 ---
 
@@ -110,7 +110,7 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name NitroCore 
 
 ### A. Pemakaian Pertama Kali
 1. Buka **MSI App Player** sampai masuk Home Android.
-2. Buka **`NitroCore.exe`** dan pastikan status pil di pojok kanan atas terbaca `Online`.
+2. Buka **`NitroCore.exe`** dan pastikan status pill di kanan atas terbaca **`Online`**.
 3. Tab **Android** -> klik **`Debloat Permanen (17 Paket)`**.
 4. Tab **Engine**:
    - Pilih contoh setelan stabil untuk GPU NVIDIA RTX + CPU 6 P-Core: `Renderer = Vulkan`, `ASTC = Disabled`, `vCPU = 6 Core`, `RAM VM = 8 GB`.
@@ -131,7 +131,7 @@ Di **NVIDIA Control Panel > Manage 3D Settings > Program Settings > Add `HD-Play
 
 ### D. Mengembalikan Semua Pengaturan ke Default (Stock)
 1. Pastikan **MSI App Player sedang menyala** (agar ADB dapat mengaktifkan kembali 17 paket Android).
-2. Buka **`NitroCore.exe`** -> di panel kiri tab **Dashboard** klik **`Restore All (Stock)`** -> pilih **Yes**.
+2. Buka **`NitroCore.exe`** -> tab **Dashboard** (kartu status kiri bawah) -> klik **`Restore All (Stock)`** -> pilih **Yes**.
 3. Semua paket Android, aturan AppOps, animasi `1.0x`, `bluestacks.conf`, `Pie64.bstk`, dan registry GPU Preference akan dikembalikan ke kondisi semula.
 
 ---
@@ -140,7 +140,7 @@ Di **NVIDIA Control Panel > Manage 3D Settings > Program Settings > Add `HD-Play
 
 - **GPU NVIDIA RTX + `ASTC Decode`:** Gunakan **`Disabled`**. GPU desktop/laptop NVIDIA tidak memiliki decoder hardware ASTC khusus, sehingga opsi `Hardware` dapat memicu stutter/drop FPS.
 - **Jangan klik Save di menu Settings > Performance > FPS bawaan MSI App Player** setelah mengubah `max_fps` di atas 240, karena slider bawaan MSI hanya sampai 240 dan akan menimpa balik nilai config.
-- **Suhu CPU tinggi di Dashboard (>= 85 C):** Jika clock CPU turun di bawah 3.0 GHz saat main, berarti laptop terkena thermal throttling fisik; prioritaskan mode kipas Max, sirkulasi udara bawah laptop, atau pembersihan kipas/repaste.
+- **Suhu CPU tinggi di Telemetry Dock (>= 85 C):** Jika clock CPU turun di bawah 3.0 GHz saat main, berarti laptop terkena thermal throttling fisik; prioritaskan mode kipas Max, sirkulasi udara bawah laptop, atau pembersihan kipas/repaste.
 
 ---
 
