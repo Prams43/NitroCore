@@ -83,15 +83,15 @@ Contoh pengukuran pada satu perangkat uji: **HP Victus 16** (Intel Core i7-12700
 ## Cara Download & Install
 
 ### Opsi 1: Pakai `NitroCore.exe` (Standalone)
-1. Buka halaman **[Releases](https://github.com/Prams43/ShotBoost/releases)**.
+1. Buka halaman **[Releases](https://github.com/Prams43/NitroCore/releases)**.
 2. Download **`NitroCore.exe`**.
 3. Simpan di folder pilihan kamu (misalnya `D:\NitroCore\`) lalu double-click **`NitroCore.exe`**. Folder `backups/` otomatis dibuat di sebelah file `.exe`.
 
 ### Opsi 2: Jalankan dari Source Code Python
 Membutuhkan **Python 3.10+** (dengan `tkinter`):
 ```powershell
-git clone https://github.com/Prams43/ShotBoost.git
-cd ShotBoost
+git clone https://github.com/Prams43/NitroCore.git
+cd NitroCore
 pip install -r requirements.txt
 python run_msi_booster.pyw
 ```
