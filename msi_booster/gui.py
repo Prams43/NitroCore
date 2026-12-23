@@ -919,11 +919,13 @@ class NitroCoreApp:
             page, bg=BG_SURFACE, border=BORDER_DEFAULT, parent_bg=BG_APP, radius=RADIUS_LG, padx=20, pady=18, top_highlight=CYAN_400
         )
         top_c.pack(fill="x", pady=(0, 14))
-        self._section_title(
+        hdr_and = self._section_title(
             top_c.body,
             "Guest Android & Debloat Aman",
-            "Nonaktifkan 17 paket latar belakang Android tanpa menyentuh Free Fire atau Play Services",
+            "Nonaktifkan 17 paket latar belakang Android (jalan otomatis via Root maupun ADB Shell non-root)",
         )
+        self.lbl_and_root = tk.Label(hdr_and, text="ADB / Root: memindai...", bg=BG_SURFACE, fg=TEXT_MUTED, font=self.typo.mono_xs)
+        self.lbl_and_root.pack(side="right", anchor="n")
 
         self.lbl_and_abi = tk.Label(top_c.body, text="Game ABI: memindai via ADB...", bg=BG_SURFACE, fg=PURE_WHITE, font=self.typo.mono_sm, anchor="w")
         self.lbl_and_abi.pack(fill="x")
@@ -939,31 +941,43 @@ class NitroCoreApp:
             variant="white",
             parent_bg=BG_SURFACE,
             height=38,
-            padx=20,
+            padx=18,
             font=self.typo.caption_bold,
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left", padx=(0, 8))
         FinexPillButton(
             b_row,
-            text="Strip RAM Sementara",
+            text="Strip RAM",
             command=self._action_strip_bloat,
             icons=self.icons,
             icon="bolt",
             variant="cyan",
             parent_bg=BG_SURFACE,
             height=38,
-            padx=18,
+            padx=15,
             font=self.typo.caption_bold,
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left", padx=(0, 8))
         FinexPillButton(
             b_row,
-            text="Restore Semua Paket",
-            command=self._action_restore_android,
+            text="Aktifkan Root + Restart",
+            command=self._action_enable_root,
             icons=self.icons,
-            icon="rotate-ccw",
+            icon="shield",
             variant="dark",
             parent_bg=BG_SURFACE,
             height=38,
-            padx=18,
+            padx=15,
+            font=self.typo.caption_bold,
+        ).pack(side="left", padx=(0, 8))
+        FinexPillButton(
+            b_row,
+            text="Restore Paket",
+            command=self._action_restore_android,
+            icons=self.icons,
+            icon="rotate-ccw",
+            variant="ghost",
+            parent_bg=BG_SURFACE,
+            height=38,
+            padx=14,
             font=self.typo.caption_bold,
         ).pack(side="left")
 
@@ -1278,12 +1292,11 @@ class NitroCoreApp:
         vm_stat = self.vm.inspect_vm(inst.name) if inst else None
 
         ok_adb, _ = self.adb.connect()
+        root_ok, root_bin = self.adb.get_root_info() if ok_adb else (False, "OFF")
         live_cap = self.adb.get_live_max_fps() if ok_adb else None
         bloat: Optional[GuestBloatSummary] = self.adb.inspect_guest_bloat() if ok_adb else None
         guest_res = self.adb.get_guest_resolution() if ok_adb else None
-        abi_val, ver_val = self.adb.detect_game_abi("com.dts.freefireth") if ok_adb else (None, None)
-        if not abi_val and ok_adb:
-            abi_val, ver_val = self.adb.detect_game_abi("com.dts.freefiremax")
+        abi_val, ver_val = self.adb.detect_game_abi() if ok_adb else (None, None)
 
         def _update():
             if self._closed:
@@ -1319,6 +1332,12 @@ class NitroCoreApp:
                 self.lbl_vm_summary.configure(
                     text=f"VM {vm_stat.instance} | SpecCtrl={'OFF' if sp_off else 'ON'} | Paravirt={vm_stat.paravirt_provider} | vCPU={vm_stat.cpus}"
                 )
+
+            if ok_adb:
+                r_txt = f"ADB {self.adb.serial} | Root: OK ({root_bin})" if root_ok else f"ADB {self.adb.serial} | Root: OFF (debloat via shell)"
+                self.lbl_and_root.configure(text=r_txt, fg=SUCCESS if root_ok else WARNING)
+            else:
+                self.lbl_and_root.configure(text="ADB: belum tersambung (cek Settings > Advanced > ADB)", fg=DANGER_TEXT)
 
             if bloat:
                 self.lbl_and_bloat.configure(
@@ -1574,6 +1593,33 @@ class NitroCoreApp:
     def _action_open_nvcp(self) -> None:
         ok, msg = open_nvidia_control_panel()
         self._log(msg, "ok" if ok else "warn")
+
+    def _action_enable_root(self) -> None:
+        inst = self.active_instance.name if self.active_instance else "Pie64"
+        if not messagebox.askyesno(
+            "Aktifkan Root Access",
+            f"Tutup MSI App Player, aktifkan bst.feature.rooting & enable_root_access untuk {inst} di bluestacks.conf (auto-backup), lalu jalankan ulang MSI?",
+        ):
+            return
+
+        def _work():
+            self._log(f"Mengaktifkan Root Access bawaan untuk {inst}...", "info")
+            self.vm.stop_emulator_cleanly()
+            time.sleep(1.5)
+            self.cfg.apply_updates(
+                {
+                    "bst.feature.rooting": "1",
+                    f"bst.instance.{inst}.enable_root_access": "1",
+                    f"bst.instance.{inst}.enable_adb_access": "1",
+                },
+                backup_tag="enable_root",
+            )
+            self._log(f"Root + ADB diaktifkan di bluestacks.conf untuk {inst}.", "ok")
+            ok_l, msg_l = self.vm.launch_emulator(inst)
+            self._log(f"Launch MSI: {msg_l}", "ok" if ok_l else "err")
+            self._refresh_status()
+
+        self._run_bg(_work)
 
     def _action_permanent_debloat(self) -> None:
         def _work():

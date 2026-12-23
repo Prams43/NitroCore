@@ -108,15 +108,19 @@ class AdbEngine:
             adb_path = (install / "HD-Adb.exe") if install else Path(r"C:\Program Files\BlueStacks_msi5\HD-Adb.exe")
         self.adb_path = adb_path
         self._connected = False
+        self._active_serial: Optional[str] = None
+        self._su_mode: Optional[Tuple[str, str]] = None  # (su_bin, style: "dash_c" | "zero_sh")
 
     @property
     def serial(self) -> str:
-        return f"127.0.0.1:{self.port}"
+        return self._active_serial or f"127.0.0.1:{self.port}"
 
     def set_port(self, port: int) -> None:
         if port != self.port:
             self.port = port
             self._connected = False
+            self._active_serial = None
+            self._su_mode = None
 
     def _run(self, args: List[str], timeout: float = 8.0) -> Tuple[int, str, str]:
         if not self.adb_path.exists():
@@ -136,11 +140,34 @@ class AdbEngine:
             return -3, "", str(exc)
 
     def connect(self) -> Tuple[bool, str]:
-        rc, out, err = self._run(["connect", self.serial], timeout=6.0)
+        target = f"127.0.0.1:{self.port}"
+        rc, out, err = self._run(["connect", target], timeout=6.0)
         combined = f"{out} {err}".strip()
         ok = rc == 0 and ("connected to" in combined.lower() or "already connected" in combined.lower())
-        self._connected = ok
-        return ok, combined
+        if ok:
+            self._active_serial = target
+            self._connected = True
+            return True, combined
+
+        # Fallback: inspect `HD-Adb.exe devices` for an already online emulator serial
+        rc_d, out_d, _ = self._run(["devices"], timeout=5.0)
+        if rc_d == 0 and out_d:
+            online: List[str] = []
+            for line in out_d.splitlines()[1:]:
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    online.append(parts[0])
+            if online:
+                # Prefer matching localhost port, else first 127.0.0.1:55xx, else first online emulator
+                chosen = next((s for s in online if s == target), None)
+                if not chosen:
+                    chosen = next((s for s in online if s.startswith("127.0.0.1:")), online[0])
+                self._active_serial = chosen
+                self._connected = True
+                return True, f"Tersambung via device aktif {chosen}"
+
+        self._connected = False
+        return False, combined or f"Gagal konek ADB ke {target}"
 
     def shell(self, cmd: str, timeout: float = 8.0) -> Tuple[int, str, str]:
         if not self._connected:
@@ -148,20 +175,54 @@ class AdbEngine:
             if not ok:
                 return -1, "", msg
         rc, out, err = self._run(["-s", self.serial, "shell", cmd], timeout=timeout)
-        if rc != 0 and ("not found" in err.lower() or "offline" in err.lower()):
+        if rc != 0 and ("not found" in err.lower() or "offline" in err.lower() or "closed" in err.lower()):
             self._connected = False
+            self._active_serial = None
             ok, _ = self.connect()
             if ok:
                 rc, out, err = self._run(["-s", self.serial, "shell", cmd], timeout=timeout)
         return rc, out, err
 
+    def _resolve_su_mode(self) -> Optional[Tuple[str, str]]:
+        """Auto-detects working su binary & syntax across Pie64, Rvc64 (A11), Tiramisu64 (A13), and Nougat."""
+        if self._su_mode is not None:
+            return self._su_mode
+        candidates = (
+            (SU_PATH, "dash_c"),
+            (SU_PATH, "zero_sh"),
+            ("/system/xbin/su", "dash_c"),
+            ("/system/bin/su", "dash_c"),
+            ("/sbin/su", "dash_c"),
+            ("su", "dash_c"),
+            ("su", "zero_sh"),
+        )
+        for su_bin, style in candidates:
+            probe = f"{su_bin} -c 'id'" if style == "dash_c" else f"{su_bin} 0 sh -c 'id'"
+            rc, out, _ = self.shell(probe, timeout=4.0)
+            if rc == 0 and "uid=0" in out:
+                self._su_mode = (su_bin, style)
+                return self._su_mode
+        return None
+
     def root_shell(self, cmd: str, timeout: float = 8.0) -> Tuple[int, str, str]:
         escaped = cmd.replace("'", "'\"'\"'")
-        return self.shell(f"{SU_PATH} -c '{escaped}'", timeout=timeout)
+        mode = self._resolve_su_mode()
+        if mode is None:
+            return -1, "", "Root su tidak tersedia/belum aktif di instance ini."
+        su_bin, style = mode
+        if style == "dash_c":
+            return self.shell(f"{su_bin} -c '{escaped}'", timeout=timeout)
+        return self.shell(f"{su_bin} 0 sh -c '{escaped}'", timeout=timeout)
 
     def check_root(self) -> bool:
-        rc, out, _ = self.root_shell("id", timeout=5.0)
-        return rc == 0 and "uid=0" in out
+        self._su_mode = None
+        return self._resolve_su_mode() is not None
+
+    def get_root_info(self) -> Tuple[bool, str]:
+        mode = self._resolve_su_mode()
+        if mode:
+            return True, mode[0]
+        return False, "OFF"
 
     def get_live_max_fps(self) -> Optional[int]:
         rc, out, _ = self.shell("getprop bst.max_fps", timeout=4.0)
@@ -285,14 +346,27 @@ class AdbEngine:
         return False, f"Gagal tuning kernel Android: {err}"
 
     def apply_permanent_android_debloat(self) -> Tuple[bool, str]:
-        """Reversibly disables pure bloatware & blocks background wakeups via short ADB batches."""
+        """Reversibly disables pure bloatware & blocks background wakeups (works with OR without root)."""
+        ok_adb, msg_adb = self.connect()
+        if not ok_adb:
+            return False, f"Debloat gagal karena ADB belum tersambung: {msg_adb}"
+
+        use_root = self._resolve_su_mode() is not None
+        runner = self.root_shell if use_root else self.shell
+
         disabled_cnt = 0
+        last_err = ""
         for pkg in PERMA_DISABLE_PACKAGES:
             if any(pkg.startswith(p) for p in PROTECTED_PREFIXES):
                 continue
-            rc, out, _ = self.root_shell(f"pm disable-user --user 0 {pkg}; am force-stop {pkg}", timeout=6.0)
-            if rc == 0 and ("disabled" in out.lower() or not out):
+            rc, out, err = runner(f"pm disable-user --user 0 {pkg}; am force-stop {pkg}", timeout=6.0)
+            if rc != 0 and use_root:
+                rc, out, err = self.shell(f"pm disable-user --user 0 {pkg}; am force-stop {pkg}", timeout=6.0)
+            low = (out + " " + err).lower()
+            if rc == 0 and ("disabled" in low or "new state" in low or not out):
                 disabled_cnt += 1
+            elif err:
+                last_err = err
 
         restricted_cnt = 0
         for pkg in BG_RESTRICT_PACKAGES:
@@ -302,21 +376,37 @@ class AdbEngine:
                 f"cmd appops set {pkg} WAKE_LOCK ignore; "
                 f"am force-stop {pkg}"
             )
-            rc, _, _ = self.root_shell(cmd, timeout=6.0)
+            rc, _, err = runner(cmd, timeout=6.0)
+            if rc != 0 and use_root:
+                rc, _, err = self.shell(cmd, timeout=6.0)
             if rc == 0:
                 restricted_cnt += 1
+            elif err:
+                last_err = err
 
-        return (
-            disabled_cnt > 0 or restricted_cnt > 0,
-            f"Deep Android Debloat aktif: {disabled_cnt} bloat dinonaktifkan permanen + "
-            f"{restricted_cnt} app dibatasi background (Play Store, GMS & Free Fire tetap aman!).",
-        )
+        mode_lbl = "Root" if use_root else "ADB Shell (non-root)"
+        if disabled_cnt > 0 or restricted_cnt > 0:
+            return (
+                True,
+                f"Deep Android Debloat [{mode_lbl}]: {disabled_cnt} bloat dinonaktifkan permanen + "
+                f"{restricted_cnt} app dibatasi background (Play Store, GMS & Free Fire tetap aman!).",
+            )
+        return False, f"Debloat tidak menonaktifkan paket apa pun ({mode_lbl}). Detail: {last_err or 'paket sudah nonaktif / tidak ada'}"
 
     def restore_android_packages(self) -> Tuple[bool, str]:
-        """1-click restore: re-enables all 17 Android packages, AppOps, and OS settings in short ADB calls."""
+        """1-click restore: re-enables all 17 Android packages, AppOps, and OS settings (works with OR without root)."""
+        ok_adb, msg_adb = self.connect()
+        if not ok_adb:
+            return False, f"Restore Android gagal karena ADB belum tersambung: {msg_adb}"
+
+        use_root = self._resolve_su_mode() is not None
+        runner = self.root_shell if use_root else self.shell
+
         restored_cnt = 0
         for pkg in PERMA_DISABLE_PACKAGES:
-            rc, out, _ = self.root_shell(f"pm enable {pkg}", timeout=6.0)
+            rc, _, _ = runner(f"pm enable {pkg}", timeout=6.0)
+            if rc != 0 and use_root:
+                rc, _, _ = self.shell(f"pm enable {pkg}", timeout=6.0)
             if rc == 0:
                 restored_cnt += 1
 
@@ -326,45 +416,59 @@ class AdbEngine:
                 f"cmd appops set {pkg} RUN_ANY_IN_BACKGROUND default; "
                 f"cmd appops set {pkg} WAKE_LOCK default"
             )
-            self.root_shell(cmd, timeout=6.0)
+            rc, _, _ = runner(cmd, timeout=6.0)
+            if rc != 0 and use_root:
+                self.shell(cmd, timeout=6.0)
 
         # Restore Android UI animations, scan, sound/haptic, and SurfaceFlinger props
-        self.root_shell(
+        self.shell(
             "settings put global window_animation_scale 1.0; "
             "settings put global transition_animation_scale 1.0; "
             "settings put global animator_duration_scale 1.0; "
             "settings delete global activity_manager_constants",
             timeout=6.0,
         )
-        self.root_shell(
-            "settings delete global wifi_scan_always_enabled; "
-            "settings delete global ble_scan_always_enabled; "
-            "settings put system haptic_feedback_enabled 1; "
-            "settings put system sound_effects_enabled 1; "
-            "setprop debug.sf.latch_unsignaled 0; "
-            "setprop bst.max_fps 240",
-            timeout=6.0,
-        )
+        if use_root:
+            self.root_shell(
+                "settings delete global wifi_scan_always_enabled; "
+                "settings delete global ble_scan_always_enabled; "
+                "settings put system haptic_feedback_enabled 1; "
+                "settings put system sound_effects_enabled 1; "
+                "setprop debug.sf.latch_unsignaled 0; "
+                "setprop bst.max_fps 240",
+                timeout=6.0,
+            )
         return True, f"Restore Android selesai: {restored_cnt}/{len(PERMA_DISABLE_PACKAGES)} paket diaktifkan kembali + AppOps & animasi kembali default."
 
     def detect_game_abi(self, package: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
-        """Read-only check of installed Free Fire / Free Fire MAX ABI and version."""
-        pkgs = [package] if package else ["com.dts.freefireth", "com.dts.freefiremax"]
+        """Read-only check of installed Free Fire / Free Fire MAX ABI and version (Python-parsed, no grep dependency)."""
+        pkgs: List[str] = [package] if package else ["com.dts.freefireth", "com.dts.freefiremax"]
+        if not package:
+            rc_p, out_p, _ = self.shell("pm list packages", timeout=6.0)
+            if rc_p == 0 and out_p:
+                for ln in out_p.splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("package:") and "freefire" in ln.lower():
+                        p = ln.split(":", 1)[1].strip()
+                        if p not in pkgs:
+                            pkgs.append(p)
+
         for pkg in pkgs:
-            rc, out, _ = self.shell(
-                f"dumpsys package {pkg} | grep -E 'primaryCpuAbi|versionName'",
-                timeout=5.0,
-            )
+            rc, out, _ = self.shell(f"dumpsys package {pkg}", timeout=8.0)
             if rc != 0 or not out:
                 continue
             abi = None
             ver = None
             for line in out.splitlines():
                 s = line.strip()
-                if s.startswith("primaryCpuAbi="):
-                    abi = s.split("=", 1)[1].strip()
-                elif s.startswith("versionName="):
+                if s.startswith("primaryCpuAbi=") and not abi:
+                    v = s.split("=", 1)[1].strip()
+                    if v and v.lower() != "null":
+                        abi = v
+                elif s.startswith("versionName=") and not ver:
                     ver = s.split("=", 1)[1].strip()
+                if abi and ver:
+                    break
             if abi or ver:
                 return abi, ver
         return None, None

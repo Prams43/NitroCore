@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+import winreg
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -19,6 +20,12 @@ def get_app_base_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+REGISTRY_SUBKEYS = (
+    r"SOFTWARE\BlueStacks_msi5",
+    r"SOFTWARE\BlueStacks_msi2",
+    r"SOFTWARE\BlueStacks_nxt",
+)
+
 DEFAULT_CONF_PATHS = [
     Path(r"C:\ProgramData\BlueStacks_msi5\bluestacks.conf"),
     Path(r"C:\ProgramData\BlueStacks_msi2\bluestacks.conf"),
@@ -30,6 +37,36 @@ DEFAULT_INSTALL_PATHS = [
     Path(r"C:\Program Files\BlueStacks_msi2"),
     Path(r"C:\Program Files\BlueStacks_nxt"),
 ]
+
+
+def _query_registry_paths() -> Tuple[List[Path], List[Path]]:
+    """Discovers MSI App Player / BlueStacks DataDir & InstallDir from Windows Registry (supports D:/E: installs)."""
+    conf_paths: List[Path] = []
+    inst_paths: List[Path] = []
+    for sub in REGISTRY_SUBKEYS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, sub) as k:
+                for val_name in ("UserDefinedDir", "DataDir"):
+                    try:
+                        v, _ = winreg.QueryValueEx(k, val_name)
+                        if v:
+                            p = Path(str(v).strip())
+                            cand = p if p.name.lower() == "bluestacks.conf" else (p / "bluestacks.conf")
+                            if cand not in conf_paths:
+                                conf_paths.append(cand)
+                    except OSError:
+                        pass
+                try:
+                    v, _ = winreg.QueryValueEx(k, "InstallDir")
+                    if v:
+                        ip = Path(str(v).strip())
+                        if ip not in inst_paths:
+                            inst_paths.append(ip)
+                except OSError:
+                    pass
+        except OSError:
+            continue
+    return conf_paths, inst_paths
 
 
 @dataclass
@@ -49,14 +86,16 @@ class InstanceInfo:
 
 
 def find_bluestacks_conf() -> Optional[Path]:
-    for p in DEFAULT_CONF_PATHS:
+    reg_confs, _ = _query_registry_paths()
+    for p in reg_confs + DEFAULT_CONF_PATHS:
         if p.exists():
             return p
     return None
 
 
 def find_install_dir() -> Optional[Path]:
-    for p in DEFAULT_INSTALL_PATHS:
+    _, reg_insts = _query_registry_paths()
+    for p in reg_insts + DEFAULT_INSTALL_PATHS:
         if (p / "HD-Player.exe").exists():
             return p
     return None

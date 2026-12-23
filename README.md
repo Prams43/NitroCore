@@ -3,7 +3,7 @@
 **Console optimasi dan diagnostik untuk MSI App Player (BlueStacks 5 OEM) di Windows.**  
 Fokus pada konfigurasi engine emulator, penjadwalan proses `HD-Player.exe`, flag VM VirtualBox, dan pembersihan background Android guest (bukan skrip debloat Windows menyeluruh, tanpa DLL injection, dan tanpa fake FPS multiplier).
 
-![Version](https://img.shields.io/badge/version-5.1.1-22D3EE?style=flat-square)
+![Version](https://img.shields.io/badge/version-5.2.0-22D3EE?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1E293B?style=flat-square)
 ![Method](https://img.shields.io/badge/Method-No%20DLL%20Injection-10B981?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square)
@@ -75,7 +75,7 @@ Contoh pengukuran pada satu perangkat uji: **HP Victus 16** (Intel Core i7-12700
 1. **Dashboard:** Header kapsul mengambang (`Dashboard`, `Engine`, `Hardware`, `Android`, `Telemetry`), status pill `Online / Standby`, kokpit 3 kolom dengan **Speedometer Cyan Arc 270 derajat**, 3 kartu sparkline (`FPS / CPU`, `HOST MEMORY`, `FRAME / TEMP`), tombol full-pill (`Boost Engine Live`, `Smart Launch`, `LIVE FPS PROBE`, `Restore All`), Quick FPS Cap (`240` sampai `999`), serta grafik interaktif hover crosshair.
 2. **Engine:** Toggle optimasi aman `bluestacks.conf`, pilihan `Renderer` (`Vulkan / OpenGL / DirectX`), `ASTC`, `vCPU`, `RAM VM`, serta tombol simpan & restart MSI otomatis dengan auto-backup (`backups/bluestacks.conf.ORIGINAL.bak`).
 3. **Hardware:** Peta visual Intel Hybrid CPU (P-Core vs E-Core), preset affinity & prioritas `HD-Player.exe`, **Smart Per-Thread P-Core Spread**, **Disable Windows 11 EcoQoS**, `1ms Timer Resolution`, `Auto-Guard 3s`, patch VirtualBox VM (`SpecCtrl OFF`, backup `Pie64.bstk.ORIGINAL.bak`), dan shortcut NVIDIA Control Panel.
-4. **Android:** Detektor ABI Free Fire / Free Fire MAX, **Debloat Permanen (17 Paket)**, **Strip RAM Sementara**, **Restore Semua Paket**, **Display Resolution (Framebuffer Safe + Fix Layar Kotak)**, **Fixed Performance & Thermal Override**, **ART Speed-Profile Compile**, serta tuning SurfaceFlinger dan kernel Linux guest.
+4. **Android:** Indikator status **ADB + Root live**, detektor ABI Free Fire / Free Fire MAX, **Debloat Permanen (17 Paket, otomatis jalan via Root maupun ADB Shell non-root)**, **Strip RAM**, tombol 1-klik **Aktifkan Root + Restart**, **Restore Paket**, **Display Resolution (Framebuffer Safe + Fix Layar Kotak)**, **Fixed Performance & Thermal Override**, **ART Speed-Profile Compile**, serta tuning SurfaceFlinger dan kernel Linux guest.
 5. **Telemetry:** Monitor FPS read-only SurfaceFlinger (`AVG FPS`, `1% LOW FPS`, `FRAME TIME`, `ACTIVE CAP`) dengan hover crosshair dan Activity Log lengkap.
 
 ---
