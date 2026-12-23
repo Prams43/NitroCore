@@ -3,7 +3,7 @@
 **Console optimasi dan diagnostik untuk MSI App Player (BlueStacks 5 OEM) di Windows.**  
 Fokus pada konfigurasi engine emulator, penjadwalan proses `HD-Player.exe`, flag VM VirtualBox, dan pembersihan background Android guest (bukan skrip debloat Windows menyeluruh, tanpa DLL injection, dan tanpa fake FPS multiplier).
 
-![Version](https://img.shields.io/badge/version-4.0.0-38BDF8?style=flat-square)
+![Version](https://img.shields.io/badge/version-5.0.0-22D3EE?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1E293B?style=flat-square)
 ![Method](https://img.shields.io/badge/Method-No%20DLL%20Injection-10B981?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square)
@@ -65,14 +65,13 @@ Contoh pengukuran pada satu perangkat uji: **HP Victus 16** (Intel Core i7-12700
 
 ---
 
-## Fitur per Tab (v4.0 Operations Console)
+## Fitur per Tab (v5.0 Void Cockpit)
 
-1. **Overview:** KPI strip real-time (`Avg FPS`, `1% low FPS`, `Frame time`, `Host CPU load`), tombol **`Jalankan Full Boost`**, **`Smart Launch MSI`**, **`Start Live FPS`**, grafik interaktif dengan hover crosshair (`SurfaceFlinger FPS` / `Host CPU & RAM`), Quick FPS Cap (`240` sampai `999`), dan Session Feed.
+1. **Dashboard:** Kokpit 3 kolom dengan **Speedometer Gauge 270 derajat** (live Real FPS / Host CPU), 3 kartu metrik **Sparkline** (`FPS / CPU`, `Host Memory`, `Frame / Temp`), tombol **`Boost Engine Live`**, **`Smart Launch`**, **`LIVE FPS PROBE`**, **`Restore All (Stock)`**, Quick FPS Cap (`240` sampai `999`), grafik hover crosshair, dan Session Feed.
 2. **Engine:** Toggle optimasi aman `bluestacks.conf`, pilihan `Renderer` (`Vulkan / OpenGL / DirectX`), `ASTC`, `vCPU`, `RAM VM`, serta tombol simpan & restart MSI otomatis dengan auto-backup (`backups/bluestacks.conf.ORIGINAL.bak`).
 3. **Hardware:** Peta visual Intel Hybrid CPU (P-Core vs E-Core), preset affinity & prioritas `HD-Player.exe`, `1ms Timer Resolution`, `Auto-Guard 3s`, patch VirtualBox VM (`SpecCtrl OFF`, backup `Pie64.bstk.ORIGINAL.bak`), dan shortcut NVIDIA Control Panel.
 4. **Android:** Detektor ABI Free Fire / Free Fire MAX, **Debloat Permanen (17 Paket)**, **Strip RAM Sementara**, **Restore Semua Paket**, serta tuning SurfaceFlinger dan kernel Linux guest.
 5. **Telemetry:** Monitor FPS read-only SurfaceFlinger dengan hover crosshair dan Activity Log lengkap.
-6. **Right Telemetry Dock (Permanen):** Banner konstelasi partikel interaktif, 4 meter tersegmentasi (`CPU load`, `Clock & suhu`, `Host memory`, `RTX GPU`), status engine ringkas, dan tombol **`Restore All (Stock)`**.
 
 ---
 
@@ -95,7 +94,7 @@ python run_msi_booster.pyw
 ### Opsi 3: Build `NitroCore.exe` Sendiri
 ```powershell
 pip install -r requirements.txt
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name NitroCore --icon NitroCore.ico --add-data "NitroCore.ico;." --add-data "NitroCore_logo.png;." --exclude-module numpy --exclude-module setuptools --exclude-module pkg_resources --exclude-module unittest --exclude-module pydoc --distpath . run_msi_booster.pyw
+python -m PyInstaller --noconfirm --clean --onefile --windowed --name NitroCore --icon NitroCore.ico --add-data "NitroCore.ico;." --add-data "NitroCore_logo.png;." --add-data "msi_booster\fonts;msi_booster\fonts" --exclude-module numpy --exclude-module setuptools --exclude-module pkg_resources --exclude-module unittest --exclude-module pydoc --distpath . run_msi_booster.pyw
 ```
 
 ---
@@ -111,16 +110,16 @@ python -m PyInstaller --noconfirm --clean --onefile --windowed --name NitroCore 
 
 ### A. Pemakaian Pertama Kali
 1. Buka **MSI App Player** sampai masuk Home Android.
-2. Buka **`NitroCore.exe`** dan pastikan status di banner kanan atas terbaca `MSI Aktif (PID ...)`.
+2. Buka **`NitroCore.exe`** dan pastikan status pil di pojok kanan atas terbaca `Online`.
 3. Tab **Android** -> klik **`Debloat Permanen (17 Paket)`**.
 4. Tab **Engine**:
    - Pilih contoh setelan stabil untuk GPU NVIDIA RTX + CPU 6 P-Core: `Renderer = Vulkan`, `ASTC = Disabled`, `vCPU = 6 Core`, `RAM VM = 8 GB`.
    - Klik **`Simpan Konfigurasi`**.
 5. Tab **Hardware** -> klik **`Patch VM & Launch`** (MSI App Player akan restart otomatis dengan `SpecCtrl OFF`).
-6. Setelah masuk Home Android, buka tab **Overview** -> pilih target FPS (`300` atau `360`) -> klik **`Jalankan Full Boost`** -> tunggu selesai -> **tutup `NitroCore.exe`** lalu mulai main.
+6. Setelah masuk Home Android, buka tab **Dashboard** -> pilih target FPS (`300` atau `360`) -> klik **`Boost Engine Live`** -> tunggu selesai -> **tutup `NitroCore.exe`** lalu mulai main.
 
 ### B. Pemakaian Harian
-- **Lewat GUI:** Buka `NitroCore.exe` -> tab **Overview** -> klik **`Smart Launch MSI`** -> tunggu selesai -> tutup `NitroCore.exe` dan langsung main.
+- **Lewat GUI:** Buka `NitroCore.exe` -> tab **Dashboard** -> klik **`Smart Launch`** -> tunggu selesai -> tutup `NitroCore.exe` dan langsung main.
 - **Lewat Batch Launcher (jika pakai source):** Double-click **`Play_MSI_Boosted.bat`** (otomatis menjalankan MSI App Player, menerapkan boost live, lalu menutup sendiri).
 
 ### C. Pengaturan Tambahan NVIDIA Control Panel (Untuk GPU NVIDIA)
@@ -132,7 +131,7 @@ Di **NVIDIA Control Panel > Manage 3D Settings > Program Settings > Add `HD-Play
 
 ### D. Mengembalikan Semua Pengaturan ke Default (Stock)
 1. Pastikan **MSI App Player sedang menyala** (agar ADB dapat mengaktifkan kembali 17 paket Android).
-2. Buka **`NitroCore.exe`** -> di kanan bawah dock klik **`Restore All (Stock)`** -> pilih **Yes**.
+2. Buka **`NitroCore.exe`** -> di panel kiri tab **Dashboard** klik **`Restore All (Stock)`** -> pilih **Yes**.
 3. Semua paket Android, aturan AppOps, animasi `1.0x`, `bluestacks.conf`, `Pie64.bstk`, dan registry GPU Preference akan dikembalikan ke kondisi semula.
 
 ---
@@ -141,7 +140,7 @@ Di **NVIDIA Control Panel > Manage 3D Settings > Program Settings > Add `HD-Play
 
 - **GPU NVIDIA RTX + `ASTC Decode`:** Gunakan **`Disabled`**. GPU desktop/laptop NVIDIA tidak memiliki decoder hardware ASTC khusus, sehingga opsi `Hardware` dapat memicu stutter/drop FPS.
 - **Jangan klik Save di menu Settings > Performance > FPS bawaan MSI App Player** setelah mengubah `max_fps` di atas 240, karena slider bawaan MSI hanya sampai 240 dan akan menimpa balik nilai config.
-- **Suhu CPU tinggi di Telemetry Dock (>= 85 C):** Jika clock CPU turun di bawah 3.0 GHz saat main, berarti laptop terkena thermal throttling fisik; prioritaskan mode kipas Max, sirkulasi udara bawah laptop, atau pembersihan kipas/repaste.
+- **Suhu CPU tinggi di Dashboard (>= 85 C):** Jika clock CPU turun di bawah 3.0 GHz saat main, berarti laptop terkena thermal throttling fisik; prioritaskan mode kipas Max, sirkulasi udara bawah laptop, atau pembersihan kipas/repaste.
 
 ---
 
