@@ -15,7 +15,14 @@ import time
 
 from .adb_engine import AdbEngine
 from .config_engine import BlueStacksConfig
-from .cpu_pinner import HIGH_PRIORITY_CLASS, detect_cpu_topology, find_emulator_processes, pin_emulator_processes
+from .cpu_pinner import (
+    HIGH_PRIORITY_CLASS,
+    detect_cpu_topology,
+    disable_process_power_throttling,
+    find_emulator_processes,
+    pin_emulator_processes,
+    spread_emulator_vcpu_threads,
+)
 from .vm_engine import VmEngine
 
 
@@ -57,20 +64,26 @@ def smart_launch(instance: str = "Pie64", target_fps: int = 300) -> int:
                 break
         time.sleep(1.5)
 
-    print("[3/4] Mengunci HD-Player.exe ke P-Core Only (0x0FFF) + High Priority...")
+    print("[3/4] Mengunci HD-Player.exe ke P-Core Only + EcoQoS OFF + Smart Thread Spread...")
     for name, pid, ok, detail in pin_emulator_processes(topo.p_all_threads_mask, HIGH_PRIORITY_CLASS):
         print(f"      {name} (PID {pid}): {detail}")
+    for name, pid, ok, detail in disable_process_power_throttling(("HD-Player.exe", "BstkSVC.exe"), True):
+        print(f"      {name} (PID {pid}): {detail}")
+    _, m_sp = spread_emulator_vcpu_threads(topo)
+    print(f"      {m_sp}")
 
     if booted:
-        print("[4/4] Menerapkan live FPS unlock, kernel tuning & bersihkan background Android...")
+        print("[4/4] Menerapkan live FPS unlock, fixed perf, kernel tuning & bersihkan background Android...")
         _, m1 = adb.set_live_max_fps(target_fps)
         _, m2 = adb.tune_surfaceflinger_latency(True)
         _, m3 = adb.tune_guest_kernel_vm()
         _, m4, _ = adb.strip_guest_bloat(True)
+        _, m5 = adb.apply_android_performance_boost()
         print(f"      {m1}")
         print(f"      {m2}")
         print(f"      {m3}")
         print(f"      {m4}")
+        print(f"      {m5}")
         print("\nSELESAI! Jendela ini akan menutup otomatis (0 proses tambahan saat main).")
         time.sleep(2.0)
         return 0

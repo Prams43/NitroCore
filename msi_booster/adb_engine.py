@@ -380,6 +380,91 @@ class AdbEngine:
             return True, "Android ART/DEXOPT optimization selesai."
         return False, f"DEXOPT gagal/timeout: {err}"
 
+    def apply_android_performance_boost(self) -> Tuple[bool, str]:
+        """Enables Android Fixed Performance Mode and disables virtual thermal throttling."""
+        ok, msg = self.connect()
+        if not ok:
+            return False, f"ADB gagal: {msg}"
+        notes: List[str] = []
+        rc1, _, _ = self.root_shell("cmd power set-fixed-performance-mode-enabled true 2>/dev/null", timeout=5.0)
+        if rc1 == 0:
+            notes.append("FixedPerf=ON")
+        rc2, _, _ = self.root_shell("cmd thermalservice override-status 0 2>/dev/null", timeout=5.0)
+        if rc2 == 0:
+            notes.append("ThermalOverride=0")
+        self.root_shell("settings put global cached_apps_freezer disabled 2>/dev/null || true", timeout=4.0)
+        if notes:
+            return True, f"Android Performance Boost aktif ({', '.join(notes)})."
+        return True, "Android Performance Boost selesai (API sebagian tidak ada di Android 9, aman)."
+
+    def restore_android_performance_boost(self) -> Tuple[bool, str]:
+        """Restores Android Fixed Performance Mode and thermal service to default."""
+        ok, msg = self.connect()
+        if not ok:
+            return False, f"ADB gagal: {msg}"
+        self.root_shell("cmd power set-fixed-performance-mode-enabled false 2>/dev/null || true", timeout=5.0)
+        self.root_shell("cmd thermalservice reset 2>/dev/null || true", timeout=5.0)
+        self.root_shell("settings delete global cached_apps_freezer 2>/dev/null || true", timeout=4.0)
+        return True, "Android Fixed Performance & Thermal Service dikembalikan ke default."
+
+    def compile_game_art_speed_profile(self) -> Tuple[bool, str]:
+        """Runs official Android ART dex2oat speed-profile compilation on Free Fire cache.
+
+        Does NOT modify APK/OBB/game data; only compiles Android's own Dalvik
+        bytecode cache in /data/dalvik-cache to reduce mid-match JIT stutters.
+        """
+        ok, msg = self.connect()
+        if not ok:
+            return False, f"ADB gagal: {msg}"
+        compiled: List[str] = []
+        for pkg in ("com.dts.freefireth", "com.dts.freefiremax"):
+            rc_chk, out_chk, _ = self.shell(f"pm path {pkg}", timeout=4.0)
+            if rc_chk == 0 and "package:" in out_chk:
+                rc_c, out_c, _ = self.root_shell(f"cmd package compile -m speed-profile -f {pkg}", timeout=35.0)
+                if rc_c == 0 and "Success" in out_c:
+                    compiled.append(pkg)
+        if compiled:
+            return True, f"ART speed-profile selesai untuk {', '.join(compiled)} (0 modifikasi APK)."
+        return False, "Game Free Fire tidak terdeteksi atau ART compile tidak didukung instance ini."
+
+    def get_guest_resolution(self) -> Optional[str]:
+        """Reads current Android guest wm size (read-only)."""
+        rc, out, _ = self.shell("wm size", timeout=4.0)
+        if rc != 0 or not out:
+            return None
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        for ln in reversed(lines):
+            if "Override size:" in ln:
+                return ln.split(":", 1)[1].strip() + " (override)"
+        for ln in lines:
+            if "Physical size:" in ln:
+                return ln.split(":", 1)[1].strip() + " (stock)"
+        return None
+
+    def set_guest_resolution(self, preset: str) -> Tuple[bool, str]:
+        """Changes internal Android render resolution via official wm size (1-click reversible)."""
+        ok, msg = self.connect()
+        if not ok:
+            return False, f"ADB gagal: {msg}"
+        presets = {
+            "stock": None,
+            "1080p": "1920x1080",
+            "900p": "1600x900",
+            "720p": "1280x720",
+        }
+        if preset not in presets:
+            return False, f"Preset resolusi tidak dikenal: {preset}"
+        target = presets[preset]
+        if target is None:
+            rc, _, err = self.root_shell("wm size reset && wm density reset", timeout=6.0)
+            if rc == 0:
+                return True, "Resolusi Android dikembalikan ke bawaan (wm size reset)."
+            return False, f"Gagal reset resolusi: {err}"
+        rc, _, err = self.root_shell(f"wm size {target}", timeout=6.0)
+        if rc == 0:
+            return True, f"Resolusi render Android diubah ke {target} ({preset})."
+        return False, f"Gagal mengubah resolusi: {err}"
+
     def find_active_surface_layer(self) -> Optional[str]:
         """Finds the currently active game/app SurfaceView layer (read-only)."""
         rc, out, _ = self.shell("dumpsys SurfaceFlinger --list", timeout=4.0)

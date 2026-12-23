@@ -26,7 +26,19 @@ PROCESS_SET_INFORMATION = 0x0200
 PROCESS_VM_READ = 0x0010
 
 TH32CS_SNAPPROCESS = 0x00000002
+TH32CS_SNAPTHREAD = 0x00000004
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+THREAD_SET_INFORMATION = 0x0020
+THREAD_QUERY_INFORMATION = 0x0040
+THREAD_SET_LIMITED_INFORMATION = 0x0400
+THREAD_QUERY_LIMITED_INFORMATION = 0x0800
+THREAD_PRIORITY_ABOVE_NORMAL = 1
+THREAD_PRIORITY_NORMAL = 0
+
+PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1
+PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
+ProcessPowerThrottling = 4
 
 NORMAL_PRIORITY_CLASS = 0x00000020
 ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
@@ -326,3 +338,157 @@ class TimerResolutionGuard:
         if self._active:
             winmm.timeEndPeriod(1)
             self._active = False
+
+
+class THREADENTRY32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ThreadID", wintypes.DWORD),
+        ("th32OwnerProcessID", wintypes.DWORD),
+        ("tpBasePri", wintypes.LONG),
+        ("tpDeltaPri", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+class PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+    _fields_ = [
+        ("Version", wintypes.ULONG),
+        ("ControlMask", wintypes.ULONG),
+        ("StateMask", wintypes.ULONG),
+    ]
+
+
+class _FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+def disable_process_power_throttling(
+    target_names: Tuple[str, ...] = ("HD-Player.exe", "BstkSVC.exe"),
+    disable_ecoqos: bool = True,
+) -> List[Tuple[str, int, bool, str]]:
+    """Disables (or restores) Windows 11 EcoQoS Power Throttling on emulator processes.
+
+    Uses standard Win32 SetProcessInformation(ProcessPowerThrottling) and
+    SetProcessPriorityBoost. Zero DLL injection, zero memory access.
+    """
+    procs = find_emulator_processes(target_names)
+    outcomes: List[Tuple[str, int, bool, str]] = []
+    state = PROCESS_POWER_THROTTLING_STATE(
+        Version=PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask=PROCESS_POWER_THROTTLING_EXECUTION_SPEED if disable_ecoqos else 0,
+        StateMask=0,
+    )
+
+    for proc in procs:
+        h = kernel32.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, False, proc.pid)
+        if not h:
+            err = ctypes.get_last_error()
+            outcomes.append((proc.name, proc.pid, False, f"OpenProcess gagal (err={err})"))
+            continue
+        try:
+            ok_pt = bool(
+                kernel32.SetProcessInformation(
+                    h,
+                    ctypes.c_int(ProcessPowerThrottling),
+                    ctypes.byref(state),
+                    ctypes.sizeof(state),
+                )
+            )
+            # bDisablePriorityBoost=False enables Windows dynamic priority boost
+            kernel32.SetProcessPriorityBoost(h, wintypes.BOOL(not disable_ecoqos))
+            label = "EcoQoS OFF + PriorityBoost ON" if disable_ecoqos else "EcoQoS dikembalikan ke default"
+            if ok_pt:
+                outcomes.append((proc.name, proc.pid, True, label))
+            else:
+                err = ctypes.get_last_error()
+                outcomes.append((proc.name, proc.pid, False, f"SetProcessInformation gagal (err={err})"))
+        finally:
+            kernel32.CloseHandle(h)
+
+    return outcomes
+
+
+def spread_emulator_vcpu_threads(
+    topo: CpuTopology,
+    target_name: str = "HD-Player.exe",
+) -> Tuple[bool, str]:
+    """Spreads the hottest EMT/render threads 1-to-1 across physical P-Cores.
+
+    Reads kernel+user CPU time via GetThreadTimes (zero memory access), assigns
+    each top active thread its own physical P-Core via SetThreadIdealProcessor +
+    THREAD_PRIORITY_ABOVE_NORMAL, and nudges idle helper threads to secondary
+    P-Core SMT siblings to reduce L1/L2 cache contention.
+    """
+    procs = find_emulator_processes((target_name,))
+    if not procs:
+        return False, f"{target_name} belum berjalan."
+
+    pid = procs[0].pid
+    phys_mask = topo.p_physical_only_mask or topo.all_mask
+    all_p_mask = topo.p_all_threads_mask or topo.all_mask
+
+    phys_cores = [i for i in range(topo.logical_count) if phys_mask & (1 << i)]
+    smt_siblings = [i for i in range(topo.logical_count) if (all_p_mask & (1 << i)) and (i not in phys_cores)]
+    if not phys_cores:
+        return False, "Tidak ada core target untuk thread spreading."
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+    if snap == INVALID_HANDLE_VALUE:
+        return False, "CreateToolhelp32Snapshot(THREAD) gagal."
+
+    thread_times: List[Tuple[int, int]] = []  # (cpu_time_100ns, tid)
+    try:
+        te = THREADENTRY32()
+        te.dwSize = ctypes.sizeof(THREADENTRY32)
+        ok = kernel32.Thread32First(snap, ctypes.byref(te))
+        while ok:
+            if te.th32OwnerProcessID == pid:
+                tid = int(te.th32ThreadID)
+                ht = kernel32.OpenThread(THREAD_QUERY_LIMITED_INFORMATION, False, tid)
+                if ht:
+                    try:
+                        ct, et, kt, ut = _FILETIME(), _FILETIME(), _FILETIME(), _FILETIME()
+                        if kernel32.GetThreadTimes(ht, ctypes.byref(ct), ctypes.byref(et), ctypes.byref(kt), ctypes.byref(ut)):
+                            total = (
+                                ((kt.dwHighDateTime << 32) | kt.dwLowDateTime)
+                                + ((ut.dwHighDateTime << 32) | ut.dwLowDateTime)
+                            )
+                            thread_times.append((total, tid))
+                    finally:
+                        kernel32.CloseHandle(ht)
+            ok = kernel32.Thread32Next(snap, ctypes.byref(te))
+    finally:
+        kernel32.CloseHandle(snap)
+
+    if not thread_times:
+        return False, "Tidak dapat membaca thread HD-Player.exe."
+
+    thread_times.sort(key=lambda item: item[0], reverse=True)
+    hot_count = min(len(phys_cores), len(thread_times))
+    assigned_hot = 0
+    assigned_bg = 0
+
+    for idx, (_tcpu, tid) in enumerate(thread_times):
+        ht = kernel32.OpenThread(THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION, False, tid)
+        if not ht:
+            continue
+        try:
+            if idx < hot_count:
+                core_id = phys_cores[idx]
+                kernel32.SetThreadIdealProcessor(ht, wintypes.DWORD(core_id))
+                kernel32.SetThreadPriority(ht, ctypes.c_int(THREAD_PRIORITY_ABOVE_NORMAL))
+                kernel32.SetThreadPriorityBoost(ht, wintypes.BOOL(False))
+                assigned_hot += 1
+            elif smt_siblings:
+                sib_id = smt_siblings[(idx - hot_count) % len(smt_siblings)]
+                kernel32.SetThreadIdealProcessor(ht, wintypes.DWORD(sib_id))
+                assigned_bg += 1
+        finally:
+            kernel32.CloseHandle(ht)
+
+    return (
+        assigned_hot > 0,
+        f"Smart Thread Spread: {assigned_hot} thread vCPU/render disebar 1-ke-1 ke P-Core fisik {phys_cores[:assigned_hot]} ({assigned_bg} helper -> SMT).",
+    )

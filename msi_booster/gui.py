@@ -30,8 +30,10 @@ from .cpu_pinner import (
     CpuTopology,
     TimerResolutionGuard,
     detect_cpu_topology,
+    disable_process_power_throttling,
     find_emulator_processes,
     pin_emulator_processes,
+    spread_emulator_vcpu_threads,
 )
 from .icons import IconLibrary
 from .smart_launch import smart_launch
@@ -173,6 +175,8 @@ class NitroCoreApp:
         self.var_priority = tk.StringVar(value="high")
         self.var_timer_1ms = tk.BooleanVar(value=True)
         self.var_auto_guard = tk.BooleanVar(value=False)
+        self.var_thread_spread = tk.BooleanVar(value=True)
+        self.var_disable_ecoqos = tk.BooleanVar(value=True)
 
         self.var_vm_spec = tk.BooleanVar(value=True)
         self.var_vm_kvm = tk.BooleanVar(value=False)
@@ -183,6 +187,8 @@ class NitroCoreApp:
         self.var_and_sf_lat = tk.BooleanVar(value=True)
         self.var_and_kernel = tk.BooleanVar(value=True)
         self.var_and_trim = tk.BooleanVar(value=True)
+        self.var_and_fixed_perf = tk.BooleanVar(value=True)
+        self.var_guest_res = tk.StringVar(value="stock")
 
         self._setup_styles()
         self._build_layout()
@@ -836,6 +842,18 @@ class NitroCoreApp:
             pady=5,
         ).pack(anchor="w", pady=(0, 10))
 
+        self._switch_row(
+            c_aff.body,
+            "Smart Per-Thread P-Core Spread",
+            "Sebar thread vCPU/render terberat 1-ke-1 ke P-Core fisik berbeda.",
+            self.var_thread_spread,
+        )
+        self._switch_row(
+            c_aff.body,
+            "Disable Windows 11 EcoQoS",
+            "Matikan ProcessPowerThrottling pada HD-Player.exe & BstkSVC.exe.",
+            self.var_disable_ecoqos,
+        )
         self._switch_row(c_aff.body, "Timer resolution 1 ms", "Aktifkan timeBeginPeriod(1) selama NitroCore berjalan.", self.var_timer_1ms, command=self._on_timer_toggle)
         self._switch_row(c_aff.body, "Auto-Guard setiap 3 detik", "Kunci ulang affinity otomatis jika HD-Player direstart.", self.var_auto_guard, command=self._on_guard_toggle, divider=False)
 
@@ -949,17 +967,55 @@ class NitroCoreApp:
             font=self.typo.caption_bold,
         ).pack(side="left")
 
+        # Middle Card: Quick Guest Resolution Switcher (wm size)
+        res_c = FinexCard(page, bg=BG_SURFACE, border=BORDER_DEFAULT, parent_bg=BG_APP, radius=RADIUS_LG, padx=20, pady=18)
+        res_c.pack(fill="x", pady=(0, 14))
+        rh = self._section_title(
+            res_c.body,
+            "Quick Guest Resolution (wm size)",
+            "Ubah resolusi render internal Android untuk meringankan GPU/SurfaceFlinger (1-klik reset)",
+        )
+        self.lbl_and_res = tk.Label(rh, text="Resolusi aktif: memindai...", bg=BG_SURFACE, fg=CYAN_400, font=self.typo.mono_xs)
+        self.lbl_and_res.pack(side="right", anchor="n")
+
+        res_row = tk.Frame(res_c.body, bg=BG_SURFACE)
+        res_row.pack(fill="x")
+        SegmentedControl(
+            res_row,
+            options=[("stock", "Stock (Reset)"), ("1080p", "1080p"), ("900p", "900p"), ("720p", "720p")],
+            variable=self.var_guest_res,
+            parent_bg=BG_SURFACE,
+            font=self.typo.mono_xs,
+            padx=12,
+            pady=5,
+        ).pack(side="left", padx=(0, 12))
+        FinexPillButton(
+            res_row,
+            text="Terapkan Resolusi",
+            command=self._action_apply_resolution,
+            icons=self.icons,
+            icon="check",
+            variant="white",
+            parent_bg=BG_SURFACE,
+            height=34,
+            padx=18,
+            font=self.typo.caption_bold,
+        ).pack(side="left")
+
         tune_c = FinexCard(page, bg=BG_SURFACE, border=BORDER_DEFAULT, parent_bg=BG_APP, radius=RADIUS_LG, padx=20, pady=18)
         tune_c.pack(fill="x")
-        self._section_title(tune_c.body, "Compositor & Kernel Tuning", "Terapkan langsung ke sesi Android aktif lewat HD-Adb resmi")
+        self._section_title(tune_c.body, "Compositor, ART & Kernel Tuning", "Terapkan langsung ke sesi Android aktif lewat HD-Adb resmi")
 
+        self._switch_row(tune_c.body, "Fixed Performance & Thermal Override", "Aktifkan cmd power fixed-performance & thermalservice override-status 0.", self.var_and_fixed_perf)
         self._switch_row(tune_c.body, "Matikan animasi sistem Android", "Set window, transition & animator duration scale ke 0.", self.var_and_anim_off)
         self._switch_row(tune_c.body, "SurfaceFlinger low-latency mode", "Aktifkan debug.sf.latch_unsignaled & matikan hwui vsync delay.", self.var_and_sf_lat)
         self._switch_row(tune_c.body, "Guest Linux kernel VM tuning", "Optimalkan vm.swappiness & sched_migration_cost di kernel tamu.", self.var_and_kernel)
         self._switch_row(tune_c.body, "Trim cache aplikasi non-game", "Bersihkan cache sementara proses latar belakang yang boros memori.", self.var_and_trim, divider=False)
 
+        tune_btns = tk.Frame(tune_c.body, bg=BG_SURFACE)
+        tune_btns.pack(fill="x", pady=(12, 0))
         FinexPillButton(
-            tune_c.body,
+            tune_btns,
             text="Terapkan Tuning Android Live",
             command=self._action_apply_android,
             variant="white",
@@ -967,7 +1023,19 @@ class NitroCoreApp:
             height=38,
             padx=22,
             font=self.typo.caption_bold,
-        ).pack(anchor="w", pady=(12, 0))
+        ).pack(side="left", padx=(0, 10))
+        FinexPillButton(
+            tune_btns,
+            text="ART Speed-Profile Compile",
+            command=self._action_compile_art,
+            icons=self.icons,
+            icon="bolt",
+            variant="cyan",
+            parent_bg=BG_SURFACE,
+            height=38,
+            padx=18,
+            font=self.typo.caption_bold,
+        ).pack(side="left")
 
     # =========================================================================
     # TAB 5: TELEMETRY (REAL SURFACEFLINGER PROBE & FULL ACTIVITY LOG)
@@ -1200,6 +1268,7 @@ class NitroCoreApp:
         ok_adb, _ = self.adb.connect()
         live_cap = self.adb.get_live_max_fps() if ok_adb else None
         bloat: Optional[GuestBloatSummary] = self.adb.inspect_guest_bloat() if ok_adb else None
+        guest_res = self.adb.get_guest_resolution() if ok_adb else None
         abi_val, ver_val = self.adb.detect_game_abi("com.dts.freefireth") if ok_adb else (None, None)
         if not abi_val and ok_adb:
             abi_val, ver_val = self.adb.detect_game_abi("com.dts.freefiremax")
@@ -1243,6 +1312,11 @@ class NitroCoreApp:
                 self.lbl_and_bloat.configure(
                     text=f"Bloatware berjalan: {bloat.bloat_count} proses ({bloat.bloat_ram_mb:.0f} MB RAM)"
                 )
+
+            if guest_res:
+                self.lbl_and_res.configure(text=f"Resolusi aktif: {guest_res}")
+            else:
+                self.lbl_and_res.configure(text="Resolusi aktif: ADB belum tersambung")
 
             if abi_val:
                 abi_txt = f"Free Fire {ver_val or ''} | ABI: {abi_val}"
@@ -1326,7 +1400,13 @@ class NitroCoreApp:
     def _schedule_guard(self) -> None:
         if not self._guard_running or self._closed:
             return
-        self._run_bg(lambda: pin_emulator_processes(self._selected_affinity_mask(), self._selected_priority(), include_service=False))
+
+        def _guard_tick():
+            pin_emulator_processes(self._selected_affinity_mask(), self._selected_priority(), include_service=False)
+            if self.var_disable_ecoqos.get():
+                disable_process_power_throttling(("HD-Player.exe", "BstkSVC.exe"), True)
+
+        self._run_bg(_guard_tick)
         self._guard_after_id = self._safe_after(3000, self._schedule_guard)
 
     def _action_apply_fps_only(self) -> None:
@@ -1358,6 +1438,12 @@ class NitroCoreApp:
             res_pin = pin_emulator_processes(mask, prio, include_service=False)
             if res_pin:
                 self._log(f"CPU Affinity 0x{mask:04X} + prioritas diterapkan ke {len(res_pin)} proses.", "ok")
+                if self.var_disable_ecoqos.get():
+                    for name, _pid, ok_e, det in disable_process_power_throttling(("HD-Player.exe", "BstkSVC.exe"), True):
+                        self._log(f"{name}: {det}", "ok" if ok_e else "warn")
+                if self.var_thread_spread.get():
+                    ok_sp, m_sp = spread_emulator_vcpu_threads(self.topo)
+                    self._log(m_sp, "ok" if ok_sp else "warn")
             else:
                 self._log("HD-Player.exe belum berjalan (pin akan aktif saat MSI dibuka).", "warn")
 
@@ -1365,6 +1451,9 @@ class NitroCoreApp:
             if ok_adb:
                 ok_fps, m_fps = self.adb.set_live_max_fps(fps)
                 self._log(f"Live bst.max_fps -> {fps}: {m_fps}", "ok" if ok_fps else "warn")
+                if self.var_and_fixed_perf.get():
+                    ok_fp, m_fp = self.adb.apply_android_performance_boost()
+                    self._log(m_fp, "ok" if ok_fp else "warn")
                 if self.var_and_anim_off.get():
                     self.adb.set_android_animations(False)
                 if self.var_and_sf_lat.get():
@@ -1434,6 +1523,12 @@ class NitroCoreApp:
             res = pin_emulator_processes(mask, prio, include_service=False)
             if res:
                 self._log(f"Affinity 0x{mask:04X} diterapkan ke {len(res)} proses.", "ok")
+                if self.var_disable_ecoqos.get():
+                    for name, _pid, ok_e, det in disable_process_power_throttling(("HD-Player.exe", "BstkSVC.exe"), True):
+                        self._log(f"{name}: {det}", "ok" if ok_e else "warn")
+                if self.var_thread_spread.get():
+                    ok_sp, m_sp = spread_emulator_vcpu_threads(self.topo)
+                    self._log(m_sp, "ok" if ok_sp else "warn")
             else:
                 self._log("HD-Player.exe tidak ditemukan (buka MSI terlebih dahulu).", "warn")
             self._refresh_status()
@@ -1491,12 +1586,33 @@ class NitroCoreApp:
 
         self._run_bg(_work)
 
+    def _action_apply_resolution(self) -> None:
+        preset = self.var_guest_res.get()
+
+        def _work():
+            ok, msg = self.adb.set_guest_resolution(preset)
+            self._log(msg, "ok" if ok else "warn")
+            self._refresh_status()
+
+        self._run_bg(_work)
+
+    def _action_compile_art(self) -> None:
+        def _work():
+            self._log("Menjalankan ART speed-profile compile (tunggu ~10-25 detik)...", "info")
+            ok, msg = self.adb.compile_game_art_speed_profile()
+            self._log(msg, "ok" if ok else "warn")
+
+        self._run_bg(_work)
+
     def _action_apply_android(self) -> None:
         def _work():
             ok_adb, msg_adb = self.adb.connect()
             if not ok_adb:
                 self._log(f"ADB gagal tersambung: {msg_adb}", "err")
                 return
+            if self.var_and_fixed_perf.get():
+                ok, m = self.adb.apply_android_performance_boost()
+                self._log(m, "ok" if ok else "warn")
             if self.var_and_anim_off.get():
                 ok, m = self.adb.set_android_animations(False)
                 self._log(m, "ok" if ok else "warn")
@@ -1515,16 +1631,19 @@ class NitroCoreApp:
     def _action_restore_all(self) -> None:
         if not messagebox.askyesno(
             "Restore All (Stock)",
-            "Kembalikan semua konfigurasi bluestacks.conf, VM .bstk, paket Android, GPU preference, dan CPU affinity ke kondisi bawaan pabrik?",
+            "Kembalikan semua konfigurasi bluestacks.conf, VM .bstk, paket Android, resolusi wm size, EcoQoS, GPU preference, dan CPU affinity ke kondisi bawaan pabrik?",
         ):
             return
         inst = self.active_instance.name if self.active_instance else "Pie64"
 
         def _work():
             self._log("Memulai Restore All ke pengaturan bawaan...", "warn")
+            disable_process_power_throttling(("HD-Player.exe", "BstkSVC.exe"), False)
             if self.adb.connect()[0]:
                 ok_a, m_a = self.adb.restore_android_packages()
                 self._log(m_a, "ok" if ok_a else "warn")
+                self.adb.restore_android_performance_boost()
+                self.adb.set_guest_resolution("stock")
                 self.adb.set_android_animations(True)
                 self.adb.tune_surfaceflinger_latency(False)
                 self.adb.set_live_max_fps(240)

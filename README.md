@@ -3,7 +3,7 @@
 **Console optimasi dan diagnostik untuk MSI App Player (BlueStacks 5 OEM) di Windows.**  
 Fokus pada konfigurasi engine emulator, penjadwalan proses `HD-Player.exe`, flag VM VirtualBox, dan pembersihan background Android guest (bukan skrip debloat Windows menyeluruh, tanpa DLL injection, dan tanpa fake FPS multiplier).
 
-![Version](https://img.shields.io/badge/version-5.0.0-22D3EE?style=flat-square)
+![Version](https://img.shields.io/badge/version-5.1.0-22D3EE?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1E293B?style=flat-square)
 ![Method](https://img.shields.io/badge/Method-No%20DLL%20Injection-10B981?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square)
@@ -17,14 +17,19 @@ Alih-alih menjalankan tweak Windows umum atau menyuntikkan DLL untuk mengalikan 
 1. **Konfigurasi Engine & Cap FPS (`bluestacks.conf` + `bst.max_fps`):**
    - Mengubah batas slider 240 FPS bawaan MSI App Player di `bluestacks.conf` dan property `bst.max_fps` Android (pilihan `240 / 300 / 360 / 480 / 999`).
    - Mematikan overhead internal emulator yang tidak dipakai pemain keymap manual: `Image Detection (IMGD)`, `mem_dedup`, iklan/BlueStacksX/Discord/telemetry host, gamepad polling, serta mengurangi logging `Player.log` ke error saja (`*:E`).
-2. **Penjadwalan Proses `HD-Player.exe` (Win32 API Standar):**
-   - Mendeteksi P-Core vs E-Core pada CPU Intel Hybrid lewat `GetLogicalProcessorInformationEx`, lalu mengatur `SetProcessAffinityMask` (P-Core only `0x0FFF`) dan `SetPriorityClass` khusus untuk `HD-Player.exe`.
+2. **Penjadwalan Proses & Thread `HD-Player.exe` (Win32 API Standar):**
+   - Mendeteksi P-Core vs E-Core pada CPU Intel Hybrid lewat `GetLogicalProcessorInformationEx`, mengatur `SetProcessAffinityMask` (P-Core only `0x0FFF`) dan `SetPriorityClass` khusus untuk `HD-Player.exe`.
+   - **Smart Per-Thread P-Core Spreading:** Membaca beban CPU per-thread (`GetThreadTimes`, 0 baca/tulis memory) lalu menyebar thread vCPU/render terberat 1-ke-1 ke P-Core fisik berbeda (`SetThreadIdealProcessor`) agar tidak saling berebut cache L1/L2.
+   - **Disable Windows 11 EcoQoS (`ProcessPowerThrottling` OFF):** Mencegah Windows 11 menurunkan kecepatan daya pada `HD-Player.exe` & `BstkSVC.exe`.
    - Opsi `1ms Timer Resolution` (`timeBeginPeriod(1)`) selama aplikasi terbuka, dan pengaturan `DirectX\UserGpuPreferences` khusus untuk `HD-Player.exe` agar memakai GPU dedicated.
 3. **Pengaturan VM VirtualBox (`BstkVMMgr.exe`):**
    - Menonaktifkan `SpecCtrl` dan `IBPB-on-VM-Entry` (dengan backup `Pie64.bstk.ORIGINAL.bak`), serta opsi `Paravirt KVM` dan `VT-x VPID + HPET Off`.
    - Catatan: MSI App Player terkadang mereset flag `SpecCtrl` jika di-restart manual, sehingga fitur **`Smart Launch MSI`** menerapkannya ulang tepat sebelum boot.
-4. **Pembersihan Android Guest & Kernel Tuning (via `HD-Adb.exe` resmi):**
+4. **Pembersihan Android Guest, ART & Resolusi (via `HD-Adb.exe` resmi):**
    - Menonaktifkan sementara/permanen (dapat dikembalikan kapan saja lewat **`Restore Semua Paket`**) 17 aplikasi bloatware Android non-esensial (seperti Gmail, Calendar/Contacts Sync, Play Games, Now.gg Billing, Print Spooler, Traceur) serta membatasi background wakeup Play Store/Chrome lewat `appops`.
+   - **Fixed Performance Mode & Thermal Override:** Mengaktifkan `cmd power set-fixed-performance-mode-enabled true` dan `cmd thermalservice override-status 0`.
+   - **ART Speed-Profile Compile:** Menjalankan kompilasi cache Dalvik resmi Android (`cmd package compile -m speed-profile -f`) untuk mengurangi stutter JIT tanpa menyentuh APK/OBB game.
+   - **Quick Guest Resolution (`wm size`):** Ganti resolusi render internal Android (`Stock / 1080p / 900p / 720p`) dengan 1-klik reset.
    - Menyesuaikan parameter OS/kernel Android (`swappiness`, `dirty_ratio`, `vfs_cache_pressure`, `sched_rt_runtime_us`, `debug.sf.latch_unsignaled`, animasi UI Android `0.0x`).
 
 ---
@@ -65,12 +70,12 @@ Contoh pengukuran pada satu perangkat uji: **HP Victus 16** (Intel Core i7-12700
 
 ---
 
-## Fitur per Tab (v5.0 Finex Void Console)
+## Fitur per Tab (v5.1 Finex Void Console)
 
 1. **Dashboard:** Header kapsul mengambang (`Dashboard`, `Engine`, `Hardware`, `Android`, `Telemetry`), status pill `Online / Standby`, kokpit 3 kolom dengan **Speedometer Cyan Arc 270 derajat**, 3 kartu sparkline (`FPS / CPU`, `HOST MEMORY`, `FRAME / TEMP`), tombol full-pill (`Boost Engine Live`, `Smart Launch`, `LIVE FPS PROBE`, `Restore All`), Quick FPS Cap (`240` sampai `999`), serta grafik interaktif hover crosshair.
 2. **Engine:** Toggle optimasi aman `bluestacks.conf`, pilihan `Renderer` (`Vulkan / OpenGL / DirectX`), `ASTC`, `vCPU`, `RAM VM`, serta tombol simpan & restart MSI otomatis dengan auto-backup (`backups/bluestacks.conf.ORIGINAL.bak`).
-3. **Hardware:** Peta visual Intel Hybrid CPU (P-Core vs E-Core), preset affinity & prioritas `HD-Player.exe`, `1ms Timer Resolution`, `Auto-Guard 3s`, patch VirtualBox VM (`SpecCtrl OFF`, backup `Pie64.bstk.ORIGINAL.bak`), dan shortcut NVIDIA Control Panel.
-4. **Android:** Detektor ABI Free Fire / Free Fire MAX, **Debloat Permanen (17 Paket)**, **Strip RAM Sementara**, **Restore Semua Paket**, serta tuning SurfaceFlinger dan kernel Linux guest.
+3. **Hardware:** Peta visual Intel Hybrid CPU (P-Core vs E-Core), preset affinity & prioritas `HD-Player.exe`, **Smart Per-Thread P-Core Spread**, **Disable Windows 11 EcoQoS**, `1ms Timer Resolution`, `Auto-Guard 3s`, patch VirtualBox VM (`SpecCtrl OFF`, backup `Pie64.bstk.ORIGINAL.bak`), dan shortcut NVIDIA Control Panel.
+4. **Android:** Detektor ABI Free Fire / Free Fire MAX, **Debloat Permanen (17 Paket)**, **Strip RAM Sementara**, **Restore Semua Paket**, **Quick Guest Resolution (`Stock / 1080p / 900p / 720p`)**, **Fixed Performance & Thermal Override**, **ART Speed-Profile Compile**, serta tuning SurfaceFlinger dan kernel Linux guest.
 5. **Telemetry:** Monitor FPS read-only SurfaceFlinger (`AVG FPS`, `1% LOW FPS`, `FRAME TIME`, `ACTIVE CAP`) dengan hover crosshair dan Activity Log lengkap.
 
 ---
