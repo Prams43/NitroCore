@@ -1,189 +1,760 @@
-"""High-craft anti-aliased vector widgets for ShotBoost Console (PIL + Tkinter)."""
+"""Custom anti-aliased vector UI widgets for NitroCore v4.0.
+
+Built on Pillow 4x supersampling + Tkinter Canvas for crisp rounded corners,
+consistent 1px hairline borders, keyboard focus rings, zero emoji icons,
+and interactive hover telemetry readouts.
+"""
 
 from __future__ import annotations
 
-import ctypes
 import math
+import random
+import sys
 import tkinter as tk
-from collections import deque
-from typing import Callable, Deque, List, Optional, Tuple
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageTk
 
-
-# Obsidian Matte Palette (Original ShotBoost Design System)
-C_BG = "#080A0F"          # Deep obsidian canvas
-C_SIDEBAR = "#0A0D13"     # Slightly lifted navigation rail
-C_CARD = "#0F131B"        # Primary elevated card surface
-C_CARD_ALT = "#131823"    # Nested/hover surface
-C_BORDER = "#1C2331"      # Hairline 1px border
-C_BORDER_HI = "#2B364B"   # Hover/active border
-
-C_ACCENT = "#38BDF8"      # Signature Ice Cyan (distinct from pure monochrome)
-C_ACCENT_DIM = "#0F293A"  # Cyan tint surface
-C_EMERALD = "#10B981"     # Safe / active / optimal
-C_EMERALD_DIM = "#0C271E"
-C_AMBER = "#F59E0B"       # Warning / thermal notice
-C_CRIMSON = "#F43F5E"     # Alert / hot throttle / danger
-C_TEXT = "#F1F5F9"        # Crisp primary white
-C_TEXT_SUB = "#94A3B8"    # Secondary slate
-C_TEXT_MUTED = "#526077"  # Hairline captions / metadata
+from .icons import IconLibrary
+from .tokens import (
+    ACCENT,
+    ACCENT_HOVER,
+    ACCENT_SUBTLE,
+    BG_APP,
+    BG_CHROME,
+    BG_CONTROL,
+    BG_ELEVATED,
+    BG_HOVER,
+    BG_SURFACE,
+    BORDER_DEFAULT,
+    BORDER_FOCUS,
+    BORDER_STRONG,
+    BORDER_SUBTLE,
+    DANGER,
+    DANGER_BORDER,
+    DANGER_SUBTLE,
+    DANGER_TEXT,
+    RADIUS_LG,
+    RADIUS_MD,
+    RADIUS_SM,
+    SUCCESS,
+    SUCCESS_BORDER,
+    SUCCESS_SUBTLE,
+    TEXT_MUTED,
+    TEXT_ON_ACCENT,
+    TEXT_PRIMARY,
+    TEXT_SECONDARY,
+    WARNING,
+)
 
 
 def _hex_to_rgb(h: str) -> Tuple[int, int, int]:
     h = h.lstrip("#")
-    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
-def _hex_to_colorref(h: str) -> int:
+def _hex_rgba(h: str, a: int = 255) -> Tuple[int, int, int, int]:
     r, g, b = _hex_to_rgb(h)
-    return (b << 16) | (g << 8) | r
+    return (r, g, b, a)
 
 
-def apply_dark_dwm_chrome(root: tk.Tk) -> None:
-    """Blends Windows 11 native title bar & border seamlessly into the obsidian canvas."""
-    try:
-        root.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-        if not hwnd:
-            hwnd = root.winfo_id()
-        dwmapi = ctypes.windll.dwmapi
-        dark = ctypes.c_int(1)
-        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
-        cap = ctypes.c_int(_hex_to_colorref(C_BG))
-        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap), ctypes.sizeof(cap))
-        brd = ctypes.c_int(_hex_to_colorref(C_BORDER))
-        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(brd), ctypes.sizeof(brd))
-    except Exception:
-        pass
+def _blend(c1: str, c2: str, t: float) -> str:
+    r1, g1, b1 = _hex_to_rgb(c1)
+    r2, g2, b2 = _hex_to_rgb(c2)
+    r = int(r1 + (r2 - r1) * t)
+    g = int(g1 + (g2 - g1) * t)
+    b = int(b1 + (b2 - b1) * t)
+    return f"#{r:02X}{g:02X}{b:02X}"
 
 
-def make_brand_logo(size: int = 34) -> ImageTk.PhotoImage:
-    """Renders an original geometric ShotBoost hexagon emblem (4x supersampled)."""
-    s = 4
-    W = size * s
-    img = Image.new("RGBA", (W, W), (*_hex_to_rgb(C_SIDEBAR), 255))
+def _render_rounded_rect(
+    w: int,
+    h: int,
+    radius: int,
+    fill: str,
+    border: Optional[str],
+    parent_bg: str,
+    border_width: int = 1,
+) -> ImageTk.PhotoImage:
+    """Render an anti-aliased 3x supersampled rounded rectangle over parent_bg."""
+    w = max(8, int(w))
+    h = max(8, int(h))
+    s = 3
+    img = Image.new("RGBA", (w * s, h * s), _hex_rgba(parent_bg, 255))
     d = ImageDraw.Draw(img)
-    cx, cy = W / 2, W / 2
-    r = W * 0.42
-    pts = []
-    for i in range(6):
-        ang = math.radians(60 * i - 90)
-        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
-    d.polygon(pts, fill=(14, 21, 32, 255), outline=(56, 189, 248, 220))
-    for i in range(6):
-        p1, p2 = pts[i], pts[(i + 1) % 6]
-        d.line([p1, p2], fill=(56, 189, 248, 210), width=max(2, s))
-    # Crisp angular 'S' / bolt monogram inside the hexagon
-    s_pts = [
-        (cx + r * 0.34, cy - r * 0.30),
-        (cx - r * 0.24, cy - r * 0.30),
-        (cx - r * 0.34, cy - r * 0.04),
-        (cx + r * 0.34, cy + r * 0.04),
-        (cx + r * 0.24, cy + r * 0.30),
-        (cx - r * 0.34, cy + r * 0.30),
+    pad = max(1, border_width * s // 2)
+    r = min(radius * s, (min(w, h) * s) // 2 - 1)
+    box = (pad, pad, w * s - 1 - pad, h * s - 1 - pad)
+    d.rounded_rectangle(
+        box,
+        radius=r,
+        fill=_hex_rgba(fill, 255),
+        outline=_hex_rgba(border, 255) if border else None,
+        width=border_width * s if border else 0,
+    )
+    out = img.resize((w, h), Image.Resampling.LANCZOS)
+    return ImageTk.PhotoImage(out)
+
+
+def create_brand_logo(size: int = 28) -> ImageTk.PhotoImage:
+    """Load NitroCore custom brush 'N' logo PNG/ICO, with clean vector fallback."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    for fname in ("NitroCore_logo.png", "NitroCore.ico"):
+        candidate = base / fname
+        if candidate.exists():
+            try:
+                im = Image.open(candidate).convert("RGBA")
+                return ImageTk.PhotoImage(im.resize((size, size), Image.Resampling.LANCZOS))
+            except Exception:
+                pass
+
+    # Fallback crisp rounded Obsidian tile with 'N' stroke
+    s = 4
+    dim = size * s
+    img = Image.new("RGBA", (dim, dim), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle(
+        (2 * s, 2 * s, dim - 2 * s, dim - 2 * s),
+        radius=6 * s,
+        fill=_hex_rgba(BG_CHROME, 255),
+        outline=_hex_rgba(ACCENT, 255),
+        width=max(2, s),
+    )
+    sw = max(3, int(dim * 0.085))
+    pts = [
+        (dim * 0.28, dim * 0.74),
+        (dim * 0.28, dim * 0.26),
+        (dim * 0.72, dim * 0.74),
+        (dim * 0.72, dim * 0.26),
     ]
-    d.line(s_pts, fill=(241, 245, 249, 255), width=max(3, int(s * 1.35)), joint="curve")
-    # Small cyan accent spark at top-right vertex
-    d.ellipse((cx + r * 0.24, cy - r * 0.40, cx + r * 0.44, cy - r * 0.20), fill=(56, 189, 248, 255))
-    img = img.resize((size, size), Image.Resampling.LANCZOS)
-    return ImageTk.PhotoImage(img)
+    for i in range(len(pts) - 1):
+        d.line([pts[i], pts[i + 1]], fill=_hex_rgba(TEXT_PRIMARY, 255), width=sw)
+    return ImageTk.PhotoImage(img.resize((size, size), Image.Resampling.LANCZOS))
 
 
-class AmbientFieldAnimator:
-    """Interactive drifting constellation particle field at the deepest canvas z-layer.
+class RoundedCard(tk.Frame):
+    """Smooth anti-aliased rounded container with hairline border.
 
-    Features:
-    - Smooth floating nodes and faint hairline links between nearby particles.
-    - Interactive cursor web: when the mouse hovers the canvas, nearby nodes connect
-      to the cursor with luminous cyan lines and gently orbit around the pointer.
-    - Pure in-place Canvas coords() updates (zero PIL allocation per frame, <0.5% CPU).
+    Packs child widgets inside `card.body` with clean 8px-rhythm padding and
+    automatically redraws its rounded background when resized.
     """
 
     def __init__(
         self,
+        parent: tk.Widget,
+        bg: str = BG_SURFACE,
+        border: str = BORDER_DEFAULT,
+        parent_bg: str = BG_APP,
+        radius: int = RADIUS_LG,
+        padx: int = 16,
+        pady: int = 14,
+        accent_bar: Optional[str] = None,
+    ) -> None:
+        super().__init__(parent, bg=parent_bg, bd=0, highlightthickness=0)
+        self._card_bg = bg
+        self._border = border
+        self._parent_bg = parent_bg
+        self._radius = radius
+        self._accent_bar = accent_bar
+        self._bg_img: Optional[ImageTk.PhotoImage] = None
+        self._last_size: Tuple[int, int] = (0, 0)
+
+        self._canvas = tk.Canvas(self, bg=parent_bg, bd=0, highlightthickness=0)
+        self._canvas.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+
+        self.body = tk.Frame(self, bg=bg, bd=0, highlightthickness=0)
+        top_pad = pady + (3 if accent_bar else 0)
+        self.body.pack(fill="both", expand=True, padx=padx, pady=(top_pad, pady))
+
+        self.bind("<Configure>", self._on_resize)
+
+    def _on_resize(self, event=None) -> None:
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 12 or h < 12 or (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
+        self._bg_img = _render_rounded_rect(w, h, self._radius, self._card_bg, self._border, self._parent_bg, 1)
+        self._canvas.delete("all")
+        self._canvas.create_image(0, 0, anchor="nw", image=self._bg_img)
+        if self._accent_bar:
+            self._canvas.create_line(
+                self._radius,
+                2,
+                w - self._radius,
+                2,
+                fill=self._accent_bar,
+                width=2,
+                capstyle="round",
+            )
+
+
+class PillButton(tk.Canvas):
+    """Anti-aliased rounded button with vector icon, hover/press states & focus ring."""
+
+    PALETTES: Dict[str, Tuple[str, str, str, str, str]] = {
+        # variant: (bg, hover_bg, press_bg, fg, border)
+        "primary": (ACCENT, ACCENT_HOVER, "#0EA5E9", TEXT_ON_ACCENT, ACCENT),
+        "secondary": (BG_ELEVATED, BG_HOVER, "#1E293B", TEXT_PRIMARY, BORDER_STRONG),
+        "emerald": (SUCCESS_SUBTLE, "#103B2D", "#0B2920", SUCCESS, SUCCESS_BORDER),
+        "danger": (DANGER_SUBTLE, "#3D1824", "#260E16", DANGER_TEXT, DANGER_BORDER),
+        "ghost": (BG_CHROME, BG_ELEVATED, BG_HOVER, TEXT_SECONDARY, BORDER_DEFAULT),
+        "subtle": (BG_CONTROL, BG_ELEVATED, BG_HOVER, TEXT_PRIMARY, BORDER_SUBTLE),
+    }
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        command: Callable[[], None],
+        icons: Optional[IconLibrary] = None,
+        icon: Optional[str] = None,
+        variant: str = "secondary",
+        parent_bg: str = BG_SURFACE,
+        height: int = 34,
+        padx: int = 14,
+        font=("Segoe UI Variable Text", 9, "bold"),
+        radius: int = RADIUS_MD,
+        min_width: int = 0,
+    ) -> None:
+        self._text = text
+        self._command = command
+        self._icons = icons
+        self._icon_name = icon
+        self._variant = variant
+        self._parent_bg = parent_bg
+        self._height = height
+        self._padx = padx
+        self._font = font
+        self._radius = radius
+        self._min_width = min_width
+        self._hovered = False
+        self._pressed = False
+        self._focused = False
+        self._disabled = False
+        self._bg_img: Optional[ImageTk.PhotoImage] = None
+        self._icon_img: Optional[ImageTk.PhotoImage] = None
+
+        est_w = self._estimate_width()
+        super().__init__(
+            parent,
+            width=est_w,
+            height=height,
+            bg=parent_bg,
+            bd=0,
+            highlightthickness=0,
+            takefocus=1,
+            cursor="hand2",
+        )
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Return>", lambda _e: self._invoke())
+        self.bind("<space>", lambda _e: self._invoke())
+        self._draw()
+
+    def _estimate_width(self) -> int:
+        icon_w = 22 if (self._icons and self._icon_name and self._text) else (16 if (self._icons and self._icon_name) else 0)
+        text_w = int(len(self._text) * 6.8) if self._text else 0
+        return max(self._min_width, self._padx * 2 + icon_w + text_w + 4)
+
+    def set_state(self, text: Optional[str] = None, variant: Optional[str] = None, icon: Optional[str] = None) -> None:
+        if text is not None:
+            self._text = text
+        if variant is not None:
+            self._variant = variant
+        if icon is not None:
+            self._icon_name = icon
+        self._draw()
+
+    def _on_enter(self, _e=None) -> None:
+        if not self._disabled:
+            self._hovered = True
+            self._draw()
+
+    def _on_leave(self, _e=None) -> None:
+        self._hovered = False
+        self._pressed = False
+        self._draw()
+
+    def _on_press(self, _e=None) -> None:
+        if not self._disabled:
+            self._pressed = True
+            self._draw()
+
+    def _on_release(self, e=None) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        self._draw()
+        if was_pressed and not self._disabled:
+            if e is None or (0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height()):
+                self._invoke()
+
+    def _on_focus_in(self, _e=None) -> None:
+        self._focused = True
+        self._draw()
+
+    def _on_focus_out(self, _e=None) -> None:
+        self._focused = False
+        self._draw()
+
+    def _invoke(self) -> None:
+        if self._command and not self._disabled:
+            self._command()
+
+    def _draw(self) -> None:
+        w = self.winfo_width()
+        if w < 10:
+            w = self._estimate_width()
+        h = self._height
+        bg, hov, prs, fg, brd = self.PALETTES.get(self._variant, self.PALETTES["secondary"])
+        fill = prs if self._pressed else (hov if self._hovered else bg)
+        border = BORDER_FOCUS if self._focused else brd
+        bw = 2 if self._focused else 1
+
+        self._bg_img = _render_rounded_rect(w, h, self._radius, fill, border, self._parent_bg, bw)
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._bg_img)
+
+        cy = h // 2
+        has_icon = bool(self._icons and self._icon_name)
+        if has_icon and self._text:
+            self._icon_img = self._icons.get(self._icon_name, fg, size=14, stroke=1.8)  # type: ignore[union-attr]
+            t_id = self.create_text(0, -100, text=self._text, font=self._font, fill=fg)
+            bbox = self.bbox(t_id)
+            tw = (bbox[2] - bbox[0]) if bbox else len(self._text) * 6
+            self.delete(t_id)
+            gap = 7
+            total_w = 14 + gap + tw
+            x0 = (w - total_w) / 2.0
+            self.create_image(x0 + 7, cy, image=self._icon_img)
+            self.create_text(x0 + 14 + gap, cy, text=self._text, font=self._font, fill=fg, anchor="w")
+        elif has_icon:
+            self._icon_img = self._icons.get(self._icon_name, fg, size=15, stroke=1.8)  # type: ignore[union-attr]
+            self.create_image(w / 2.0, cy, image=self._icon_img)
+        else:
+            self.create_text(w / 2.0, cy, text=self._text, font=self._font, fill=fg)
+
+
+class ToggleSwitch(tk.Canvas):
+    """Anti-aliased 4x supersampled pill toggle switch with keyboard focus ring."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        variable: tk.BooleanVar,
+        command: Optional[Callable[[], None]] = None,
+        bg: str = BG_SURFACE,
+    ) -> None:
+        super().__init__(
+            parent,
+            width=42,
+            height=24,
+            bg=bg,
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            takefocus=1,
+        )
+        self._var = variable
+        self._cmd = command
+        self._parent_bg = bg
+        self._focused = False
+        self._img: Optional[ImageTk.PhotoImage] = None
+
+        self.bind("<Button-1>", self._toggle)
+        self.bind("<space>", self._toggle)
+        self.bind("<Return>", self._toggle)
+        self.bind("<FocusIn>", lambda _e: self._set_focus(True))
+        self.bind("<FocusOut>", lambda _e: self._set_focus(False))
+        self._var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _set_focus(self, val: bool) -> None:
+        self._focused = val
+        self._draw()
+
+    def _toggle(self, _e=None) -> None:
+        self._var.set(not self._var.get())
+        if self._cmd:
+            self._cmd()
+
+    def _draw(self) -> None:
+        w, h, s = 42, 24, 4
+        on = bool(self._var.get())
+        img = Image.new("RGBA", (w * s, h * s), _hex_rgba(self._parent_bg, 255))
+        d = ImageDraw.Draw(img)
+
+        track_bg = ACCENT if on else "#1B2435"
+        border = BORDER_FOCUS if self._focused else (ACCENT if on else BORDER_STRONG)
+        d.rounded_rectangle(
+            (2 * s, 2 * s, (w - 2) * s, (h - 2) * s),
+            radius=10 * s,
+            fill=_hex_rgba(track_bg, 255),
+            outline=_hex_rgba(border, 255),
+            width=(2 if self._focused else 1) * s,
+        )
+        kx = (w - 11) * s if on else 11 * s
+        ky = (h // 2) * s
+        kr = 7 * s
+        knob = TEXT_ON_ACCENT if on else TEXT_PRIMARY
+        d.ellipse((kx - kr, ky - kr, kx + kr, ky + kr), fill=_hex_rgba(knob, 255))
+
+        self._img = ImageTk.PhotoImage(img.resize((w, h), Image.Resampling.LANCZOS))
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=self._img)
+
+
+class SegmentedControl(tk.Frame):
+    """Clean rounded pill segmented selector replacing clunky radio/dropdowns."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        options: Sequence[Tuple[str, str]],
+        variable: tk.StringVar,
+        command: Optional[Callable[[str], None]] = None,
+        parent_bg: str = BG_SURFACE,
+        font=("Segoe UI Variable Text", 8, "bold"),
+        pady: int = 5,
+        padx: int = 10,
+    ) -> None:
+        super().__init__(parent, bg=BG_CONTROL, highlightbackground=BORDER_DEFAULT, highlightthickness=1)
+        self._var = variable
+        self._cmd = command
+        self._items: Dict[str, tk.Label] = {}
+        self._font = font
+
+        for val, label in options:
+            lbl = tk.Label(
+                self,
+                text=label,
+                bg=BG_CONTROL,
+                fg=TEXT_SECONDARY,
+                font=font,
+                padx=padx,
+                pady=pady,
+                cursor="hand2",
+            )
+            lbl.pack(side="left", padx=2, pady=2)
+            lbl.bind("<Button-1>", lambda _e, v=val: self._pick(v))
+            self._items[val] = lbl
+
+        self._var.trace_add("write", lambda *_: self._refresh())
+        self._refresh()
+
+    def _pick(self, val: str) -> None:
+        self._var.set(val)
+        if self._cmd:
+            self._cmd(val)
+
+    def _refresh(self) -> None:
+        cur = self._var.get()
+        for val, lbl in self._items.items():
+            if val == cur:
+                lbl.configure(bg=ACCENT_SUBTLE, fg=ACCENT)
+            else:
+                lbl.configure(bg=BG_CONTROL, fg=TEXT_SECONDARY)
+
+
+class SegmentedBarWidget(tk.Canvas):
+    """Crisp horizontal segmented telemetry bar with semantic threshold colors."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        segments: int = 24,
+        height: int = 8,
+        bg: str = BG_CHROME,
+    ) -> None:
+        super().__init__(parent, height=height, bg=bg, bd=0, highlightthickness=0)
+        self._segments = max(8, segments)
+        self._bg = bg
+        self._fraction = 0.0
+        self._color = ACCENT
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def set_value(self, fraction: float, color: str = ACCENT) -> None:
+        self._fraction = max(0.0, min(1.0, fraction))
+        self._color = color
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 24 or h < 4:
+            return
+        gap = 2
+        n = self._segments
+        seg_w = max(2.0, (w - gap * (n - 1)) / n)
+        filled = int(round(self._fraction * n))
+        for i in range(n):
+            x1 = i * (seg_w + gap)
+            x2 = x1 + seg_w
+            col = self._color if i < filled else "#182131"
+            self.create_rectangle(x1, 1, x2, h - 1, fill=col, outline="")
+
+
+class InteractiveTelemetryChart(tk.Canvas):
+    """High-DPI real-time area line chart with hover crosshair & value tooltip."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        height: int = 164,
+        max_points: int = 60,
+        y_max: float = 100.0,
+        line_color: str = ACCENT,
+        secondary_color: str = WARNING,
+        bg: str = BG_SURFACE,
+        unit: str = "%",
+        mono_font: str = "Cascadia Mono",
+    ) -> None:
+        super().__init__(parent, height=height, bg=bg, bd=0, highlightthickness=0)
+        self._bg = bg
+        self._max_points = max_points
+        self._y_max = y_max
+        self._line_color = line_color
+        self._secondary_color = secondary_color
+        self._unit = unit
+        self._mono_font = mono_font
+        self._primary: List[float] = []
+        self._secondary: List[float] = []
+        self._hover_idx: Optional[int] = None
+
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", self._on_leave)
+
+    def configure_scale(self, y_max: float, line_color: str, secondary_color: str = WARNING, unit: str = "%") -> None:
+        self._y_max = max(10.0, y_max)
+        self._line_color = line_color
+        self._secondary_color = secondary_color
+        self._unit = unit
+        self._draw()
+
+    def push(self, primary_val: float, secondary_val: Optional[float] = None) -> None:
+        self._primary.append(max(0.0, primary_val))
+        if len(self._primary) > self._max_points:
+            self._primary.pop(0)
+        if secondary_val is not None:
+            self._secondary.append(max(0.0, secondary_val))
+            if len(self._secondary) > self._max_points:
+                self._secondary.pop(0)
+        self._draw()
+
+    def clear(self) -> None:
+        self._primary.clear()
+        self._secondary.clear()
+        self._hover_idx = None
+        self._draw()
+
+    def _on_motion(self, e) -> None:
+        n = len(self._primary)
+        if n < 2:
+            return
+        w = self.winfo_width()
+        pl, pr = 36, 12
+        cw = max(10, w - pl - pr)
+        ratio = max(0.0, min(1.0, (e.x - pl) / cw))
+        idx = int(round(ratio * (n - 1)))
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self._draw()
+
+    def _on_leave(self, _e=None) -> None:
+        if self._hover_idx is not None:
+            self._hover_idx = None
+            self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 80 or h < 50:
+            return
+
+        pl, pr, pt, pb = 36, 12, 14, 22
+        cw = w - pl - pr
+        ch = h - pt - pb
+
+        peak = max(self._primary) if self._primary else 0.0
+        y_cap = max(self._y_max, peak * 1.15)
+
+        # Horizontal hairline grid + tabular Y-axis labels
+        for frac in (0.0, 0.33, 0.66, 1.0):
+            y = pt + ch * (1.0 - frac)
+            self.create_line(pl, y, w - pr, y, fill="#172030", width=1)
+            val = int(round(y_cap * frac))
+            self.create_text(pl - 8, y, text=f"{val}", fill=TEXT_MUTED, font=(self._mono_font, 7), anchor="e")
+
+        self.create_text(pl, h - 7, text="60s ago", fill=TEXT_MUTED, font=(self._mono_font, 7), anchor="w")
+        self.create_text(w - pr, h - 7, text="now", fill=TEXT_MUTED, font=(self._mono_font, 7), anchor="e")
+
+        n = len(self._primary)
+        if n < 2:
+            self.create_text(
+                pl + cw / 2,
+                pt + ch / 2,
+                text="Menunggu sampel telemetri aktif...",
+                fill=TEXT_MUTED,
+                font=("Segoe UI Variable Text", 8),
+            )
+            return
+
+        # Secondary dashed trace (1% low or RAM)
+        if len(self._secondary) >= 2:
+            m = len(self._secondary)
+            s_pts: List[float] = []
+            for i, v in enumerate(self._secondary):
+                x = pl + (i / max(1, m - 1)) * cw
+                y = pt + ch * (1.0 - min(1.0, v / y_cap))
+                s_pts.extend([x, y])
+            self.create_line(*s_pts, fill=self._secondary_color, width=1.2, dash=(4, 4), smooth=False)
+
+        coords: List[Tuple[float, float]] = []
+        for i, v in enumerate(self._primary):
+            x = pl + (i / max(1, n - 1)) * cw
+            y = pt + ch * (1.0 - min(1.0, v / y_cap))
+            coords.append((x, y))
+
+        # Layered subtle gradient fill under line
+        base_y = pt + ch
+        for step in range(4):
+            t = (step + 1) / 4.0
+            fill_col = _blend(self._bg, self._line_color, 0.06 + (1.0 - t) * 0.16)
+            poly: List[float] = [coords[0][0], base_y]
+            for x, y in coords:
+                yy = y + (base_y - y) * (step / 4.0)
+                poly.extend([x, yy])
+            poly.extend([coords[-1][0], base_y])
+            self.create_polygon(*poly, fill=fill_col, outline="")
+
+        flat: List[float] = []
+        for x, y in coords:
+            flat.extend([x, y])
+        self.create_line(*flat, fill=self._line_color, width=2.0, joinstyle="round")
+
+        # Live tail dot
+        lx, ly = coords[-1]
+        self.create_oval(lx - 4, ly - 4, lx + 4, ly + 4, fill=TEXT_PRIMARY, outline=self._line_color, width=2)
+
+        # Hover crosshair & readout pill
+        if self._hover_idx is not None and 0 <= self._hover_idx < len(coords):
+            hx, hy = coords[self._hover_idx]
+            hval = self._primary[self._hover_idx]
+            self.create_line(hx, pt, hx, base_y, fill=BORDER_STRONG, width=1, dash=(3, 3))
+            self.create_oval(hx - 4, hy - 4, hx + 4, hy + 4, fill=self._line_color, outline=TEXT_PRIMARY, width=1.5)
+
+            sec_txt = ""
+            if self._hover_idx < len(self._secondary):
+                sec_txt = f"  |  2nd {self._secondary[self._hover_idx]:.0f}{self._unit}"
+            tip = f"{hval:.1f}{self._unit}{sec_txt}"
+            tx = min(w - pr - 64, max(pl + 64, hx))
+            ty = max(pt + 12, hy - 18)
+            box_w = max(68, len(tip) * 6 + 14)
+            self.create_rectangle(
+                tx - box_w / 2,
+                ty - 10,
+                tx + box_w / 2,
+                ty + 10,
+                fill=BG_ELEVATED,
+                outline=BORDER_STRONG,
+                width=1,
+            )
+            self.create_text(tx, ty, text=tip, fill=TEXT_PRIMARY, font=(self._mono_font, 7, "bold"))
+
+
+class CoreMapWidget(tk.Canvas):
+    """Visual Intel Hybrid CPU Core Map (P-Cores vs E-Cores)."""
+
+    def __init__(self, parent: tk.Widget, p_indices: List[int], e_indices: List[int], bg: str = BG_SURFACE) -> None:
+        super().__init__(parent, height=58, bg=bg, bd=0, highlightthickness=0)
+        self._p_set = set(p_indices)
+        self._e_set = set(e_indices)
+        self._total = max((p_indices + e_indices) or [0]) + 1
+        self._active_mask = 0
+        self.bind("<Configure>", lambda _e: self._draw())
+
+    def set_mask(self, mask: int) -> None:
+        self._active_mask = mask
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w < 100 or self._total <= 0:
+            return
+        gap = 4
+        n = self._total
+        cw = max(14.0, (w - gap * (n - 1)) / n)
+        for i in range(n):
+            x1 = i * (cw + gap)
+            x2 = x1 + cw
+            is_p = i in self._p_set
+            active = bool(self._active_mask & (1 << i))
+            if active and is_p:
+                fill, brd, fg = ACCENT_SUBTLE, ACCENT, TEXT_PRIMARY
+            elif active:
+                fill, brd, fg = SUCCESS_SUBTLE, SUCCESS, TEXT_PRIMARY
+            else:
+                fill, brd, fg = BG_CONTROL, BORDER_SUBTLE, TEXT_MUTED
+
+            self.create_rectangle(x1, 4, x2, h - 22, fill=fill, outline=brd, width=1)
+            self.create_text((x1 + x2) / 2, (4 + h - 22) / 2, text=f"{i}", fill=fg, font=("Cascadia Mono", 7, "bold"))
+            tag = "P" if is_p else "E"
+            self.create_text((x1 + x2) / 2, h - 10, text=tag, fill=ACCENT if is_p else TEXT_MUTED, font=("Cascadia Mono", 7))
+
+
+class AmbientFieldAnimator:
+    """Interactive geometric constellation canvas confined to a dedicated banner."""
+
+    def __init__(
+        self,
         canvas: tk.Canvas,
-        bg_hex: str = C_BG,
-        node_count: int = 24,
-        max_link_dist: float = 135.0,
-        speed: float = 0.35,
-        cursor_radius: float = 145.0,
-        bounds_frac: Tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+        bg_hex: str = "#0B0F17",
+        node_count: int = 16,
+        max_link_dist: float = 95.0,
+        speed: float = 0.28,
+        cursor_radius: float = 115.0,
+        bounds_frac: Tuple[float, float, float, float] = (0.04, 0.08, 0.96, 0.92),
     ) -> None:
         self.canvas = canvas
-        self._bg_hex = bg_hex
-        self._node_count = node_count
-        self._max_link_dist = max_link_dist
-        self._speed = speed
-        self._cursor_radius = cursor_radius
-        self._bounds_frac = bounds_frac  # (x0_frac, y0_frac, x1_frac, y1_frac)
+        self.bg_hex = bg_hex
+        self.node_count = node_count
+        self.max_link_dist = max_link_dist
+        self.speed = speed
+        self.cursor_radius = cursor_radius
+        self.bounds_frac = bounds_frac
         self._running = False
         self._after_id: Optional[str] = None
-        # [x, y, vx, vy, base_vx, base_vy, radius, is_cyan]
         self._nodes: List[List[float]] = []
-        self._dot_ids: List[int] = []
-        self._line_ids: List[int] = []
-        self._cursor_line_ids: List[int] = []
-        self._initialized = False
-        self._last_box: Tuple[float, float, float, float] = (0.0, 0.0, 400.0, 200.0)
+        self._ripples: List[List[float]] = []
+        self._mouse_x: float = -9999.0
+        self._mouse_y: float = -9999.0
+        self._mouse_inside = False
 
-        # Ripple state on click: [x, y, progress 0..1]
-        self._ripple: Optional[List[float]] = None
-
-        # Pre-allocate dot & link line pool at the very back ("ambient_bg")
-        for i in range(node_count):
-            is_cyan = (i % 3 == 0)
-            col = "#2E7496" if is_cyan else "#253042"
-            did = canvas.create_oval(0, 0, 0, 0, fill=col, outline="", tags="ambient_bg")
-            self._dot_ids.append(did)
-        for _ in range(node_count * 2):
-            lid = canvas.create_line(0, 0, 0, 0, fill=bg_hex, width=1, state="hidden", tags="ambient_bg")
-            self._line_ids.append(lid)
-        for _ in range(min(node_count, 14)):
-            clid = canvas.create_line(0, 0, 0, 0, fill=C_ACCENT, width=1, state="hidden", tags="ambient_bg")
-            self._cursor_line_ids.append(clid)
-
-        self._cursor_halo = canvas.create_oval(0, 0, 0, 0, outline="#1C465E", width=1, state="hidden", tags="ambient_bg")
-        self._cursor_dot = canvas.create_oval(0, 0, 0, 0, fill=C_ACCENT, outline="", state="hidden", tags="ambient_bg")
-        self._ripple_ring = canvas.create_oval(0, 0, 0, 0, outline=C_ACCENT, width=1, state="hidden", tags="ambient_bg")
-
+        canvas.bind("<Motion>", self._on_motion, add="+")
+        canvas.bind("<Leave>", self._on_leave, add="+")
         canvas.bind("<Button-1>", self._on_click, add="+")
-        canvas.tag_lower("ambient_bg")
 
-    def _zone_box(self, w: float, h: float) -> Tuple[float, float, float, float]:
-        x0f, y0f, x1f, y1f = self._bounds_frac
-        return (w * x0f, h * y0f, w * x1f, h * y1f)
+    def _on_motion(self, e) -> None:
+        self._mouse_x = float(e.x)
+        self._mouse_y = float(e.y)
+        self._mouse_inside = True
 
-    def _on_click(self, event) -> None:
-        try:
-            cx = float(self.canvas.canvasx(event.x))
-            cy = float(self.canvas.canvasy(event.y))
-            bx0, by0, bx1, by1 = self._last_box
-            if bx0 <= cx <= bx1 and by0 <= cy <= by1:
-                self._ripple = [cx, cy, 0.0]
-        except Exception:
-            pass
+    def _on_leave(self, _e=None) -> None:
+        self._mouse_inside = False
 
-    def _seed(self, bx0: float, by0: float, bx1: float, by1: float) -> None:
-        self._nodes.clear()
-        seed = 1337 + int(self._node_count * 31)
-
-        def _rand() -> float:
-            nonlocal seed
-            seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
-            return seed / 4294967296.0
-
-        bw = max(40.0, bx1 - bx0)
-        bh = max(40.0, by1 - by0)
-        for i in range(self._node_count):
-            x = bx0 + _rand() * bw
-            y = by0 + _rand() * bh
-            ang = _rand() * 2.0 * math.pi
-            spd = self._speed * (0.45 + 0.85 * _rand())
-            vx, vy = math.cos(ang) * spd, math.sin(ang) * spd
-            rad = 2.0 if (i % 3 == 0) else 1.4
-            self._nodes.append([x, y, vx, vy, vx, vy, rad, 1.0 if (i % 3 == 0) else 0.0])
-        self._initialized = True
+    def _on_click(self, e) -> None:
+        self._ripples.append([float(e.x), float(e.y), 6.0, 1.0])
 
     def start(self) -> None:
         if not self._running:
@@ -199,543 +770,109 @@ class AmbientFieldAnimator:
                 pass
             self._after_id = None
 
-    @staticmethod
-    def _blend_hex(hex_a: str, hex_b: str, t: float) -> str:
-        t = max(0.0, min(1.0, t))
-        ra, ga, ba = _hex_to_rgb(hex_a)
-        rb, gb, bb = _hex_to_rgb(hex_b)
-        r = int(ra + (rb - ra) * t)
-        g = int(ga + (gb - ga) * t)
-        b = int(ba + (bb - ba) * t)
-        return f"#{r:02x}{g:02x}{b:02x}"
-
-    def _get_cursor_pos(self, bx0: float, by0: float, bx1: float, by1: float) -> Optional[Tuple[float, float]]:
-        try:
-            if not self.canvas.winfo_viewable():
-                return None
-            px = float(self.canvas.canvasx(self.canvas.winfo_pointerx() - self.canvas.winfo_rootx()))
-            py = float(self.canvas.canvasy(self.canvas.winfo_pointery() - self.canvas.winfo_rooty()))
-            if bx0 <= px <= bx1 and by0 <= py <= by1:
-                return px, py
-        except Exception:
-            pass
-        return None
+    def _init_nodes(self, w: float, h: float) -> None:
+        bx1, by1, bx2, by2 = self.bounds_frac
+        x_lo, x_hi = w * bx1, w * bx2
+        y_lo, y_hi = h * by1, h * by2
+        self._nodes = []
+        for _ in range(self.node_count):
+            ang = random.uniform(0, math.tau)
+            sp = random.uniform(self.speed * 0.5, self.speed * 1.3)
+            self._nodes.append([
+                random.uniform(x_lo, x_hi),
+                random.uniform(y_lo, y_hi),
+                math.cos(ang) * sp,
+                math.sin(ang) * sp,
+                random.uniform(1.4, 2.5),
+            ])
 
     def _tick(self) -> None:
         if not self._running:
             return
-        w = max(float(self.canvas.winfo_width()), 320.0)
-        h = max(float(self.canvas.winfo_height()), 120.0)
-        bx0, by0, bx1, by1 = self._zone_box(w, h)
-        self._last_box = (bx0, by0, bx1, by1)
-
-        if not self._initialized:
-            self._seed(bx0, by0, bx1, by1)
-
-        cursor = self._get_cursor_pos(bx0, by0, bx1, by1)
-        cr = self._cursor_radius
-        cr2 = cr * cr
-
-        # Advance particles strictly inside the dedicated ornament zone (smooth soft bounce)
-        cursor_hits: List[Tuple[float, int]] = []
-        for idx, n in enumerate(self._nodes):
-            n[2] += (n[4] - n[2]) * 0.04
-            n[3] += (n[5] - n[3]) * 0.04
-
-            bright = False
-            if cursor is not None:
-                dx = cursor[0] - n[0]
-                dy = cursor[1] - n[1]
-                d2 = dx * dx + dy * dy
-                if d2 < cr2 and d2 > 0.01:
-                    dist = math.sqrt(d2)
-                    nx, ny = dx / dist, dy / dist
-                    if dist < 34.0:
-                        push = (1.0 - dist / 34.0) * 0.22
-                        n[2] -= nx * push
-                        n[3] -= ny * push
-                    else:
-                        pull = (1.0 - dist / cr) * 0.055
-                        n[2] += nx * pull
-                        n[3] += ny * pull
-                    cursor_hits.append((dist, idx))
-                    bright = True
-
-            spd2 = n[2] * n[2] + n[3] * n[3]
-            if spd2 > 3.0:
-                scale = math.sqrt(3.0 / spd2)
-                n[2] *= scale
-                n[3] *= scale
-
-            n[0] += n[2]
-            n[1] += n[3]
-
-            # Keep particles cleanly inside ornament zone bounds (zero bleed onto buttons!)
-            if n[0] < bx0 + 4:
-                n[0] = bx0 + 4
-                n[2] = abs(n[2])
-                n[4] = abs(n[4])
-            elif n[0] > bx1 - 4:
-                n[0] = bx1 - 4
-                n[2] = -abs(n[2])
-                n[4] = -abs(n[4])
-            if n[1] < by0 + 4:
-                n[1] = by0 + 4
-                n[3] = abs(n[3])
-                n[5] = abs(n[5])
-            elif n[1] > by1 - 4:
-                n[1] = by1 - 4
-                n[3] = -abs(n[3])
-                n[5] = -abs(n[5])
-
-            r = n[6] + (0.7 if bright else 0.0)
-            self.canvas.coords(self._dot_ids[idx], n[0] - r, n[1] - r, n[0] + r, n[1] + r)
-            dot_col = C_ACCENT if bright else ("#2E7496" if n[7] else "#253042")
-            self.canvas.itemconfigure(self._dot_ids[idx], fill=dot_col)
-
-        # Particle-to-particle hairlines
-        max_d = self._max_link_dist
-        max_d2 = max_d * max_d
-        used_lines = 0
-        n_len = len(self._nodes)
-        line_cap = len(self._line_ids)
-
-        for i in range(n_len):
-            if used_lines >= line_cap:
-                break
-            x1, y1 = self._nodes[i][0], self._nodes[i][1]
-            for j in range(i + 1, n_len):
-                if used_lines >= line_cap:
-                    break
-                dx = self._nodes[j][0] - x1
-                if abs(dx) > max_d:
-                    continue
-                dy = self._nodes[j][1] - y1
-                if abs(dy) > max_d:
-                    continue
-                d2 = dx * dx + dy * dy
-                if d2 < max_d2:
-                    dist = math.sqrt(d2)
-                    strength = 1.0 - (dist / max_d)
-                    base_col = "#24546E" if (self._nodes[i][7] or self._nodes[j][7]) else "#1F293B"
-                    col = self._blend_hex(self._bg_hex, base_col, strength * 0.85)
-                    lid = self._line_ids[used_lines]
-                    self.canvas.coords(lid, x1, y1, self._nodes[j][0], self._nodes[j][1])
-                    self.canvas.itemconfigure(lid, fill=col, state="normal")
-                    used_lines += 1
-
-        for k in range(used_lines, line_cap):
-            self.canvas.itemconfigure(self._line_ids[k], state="hidden")
-
-        # Interactive cursor web lines + subtle halo
-        if cursor is not None:
-            mx, my = cursor
-            self.canvas.coords(self._cursor_halo, mx - 18, my - 18, mx + 18, my + 18)
-            self.canvas.coords(self._cursor_dot, mx - 2.2, my - 2.2, mx + 2.2, my + 2.2)
-            self.canvas.itemconfigure(self._cursor_halo, state="normal")
-            self.canvas.itemconfigure(self._cursor_dot, state="normal")
-
-            cursor_hits.sort(key=lambda t: t[0])
-            c_used = 0
-            for dist, idx in cursor_hits[: len(self._cursor_line_ids)]:
-                strength = 1.0 - (dist / cr)
-                col = self._blend_hex(self._bg_hex, C_ACCENT, strength * 0.90)
-                clid = self._cursor_line_ids[c_used]
-                self.canvas.coords(clid, mx, my, self._nodes[idx][0], self._nodes[idx][1])
-                self.canvas.itemconfigure(clid, fill=col, state="normal")
-                c_used += 1
-            for k in range(c_used, len(self._cursor_line_ids)):
-                self.canvas.itemconfigure(self._cursor_line_ids[k], state="hidden")
-        else:
-            self.canvas.itemconfigure(self._cursor_halo, state="hidden")
-            self.canvas.itemconfigure(self._cursor_dot, state="hidden")
-            for clid in self._cursor_line_ids:
-                self.canvas.itemconfigure(clid, state="hidden")
-
-        # Optional click ripple expansion
-        if self._ripple is not None:
-            rx, ry, prog = self._ripple
-            prog += 0.055
-            if prog >= 1.0:
-                self._ripple = None
-                self.canvas.itemconfigure(self._ripple_ring, state="hidden")
-            else:
-                self._ripple[2] = prog
-                rr = 8.0 + prog * 110.0
-                col = self._blend_hex(C_ACCENT, self._bg_hex, prog ** 0.75)
-                self.canvas.coords(self._ripple_ring, rx - rr, ry - rr, rx + rr, ry + rr)
-                self.canvas.itemconfigure(self._ripple_ring, outline=col, state="normal")
-
-        self.canvas.tag_lower("ambient_bg")
-        self._after_id = self.canvas.after(33, self._tick)
-
-
-class RingGaugeWidget(tk.Label):
-    """4x supersampled anti-aliased circular gauge (CPU load + GHz / temp sublabel)."""
-
-    def __init__(self, parent: tk.Widget, size: int = 166, bg: str = C_CARD) -> None:
-        super().__init__(parent, bg=bg, bd=0, highlightthickness=0)
-        self._size = size
-        self._bg_rgb = _hex_to_rgb(bg)
-        self._photo: Optional[ImageTk.PhotoImage] = None
-        self.update_value(0.0, "CPU", "-- GHz · --°C", C_ACCENT)
-
-    def update_value(
-        self,
-        percent: float,
-        unit: str = "CPU",
-        subtext: str = "",
-        accent_hex: str = C_ACCENT,
-    ) -> None:
-        pct = max(0.0, min(100.0, percent))
-        s = 3
-        W = self._size * s
-        img = Image.new("RGBA", (W, W), (*self._bg_rgb, 255))
-        d = ImageDraw.Draw(img)
-
-        cx, cy = W / 2, W / 2
-        r_outer = W * 0.45
-        r_arc = W * 0.39
-        start_deg = 135
-        sweep_total = 270
-
-        # Subtle outer tick marks (36 ticks around 270 deg)
-        for i in range(37):
-            deg = start_deg + (sweep_total * i / 36.0)
-            rad = math.radians(deg)
-            t_len = 7 * s if i % 6 == 0 else 4 * s
-            x1 = cx + (r_outer - t_len) * math.cos(rad)
-            y1 = cy + (r_outer - t_len) * math.sin(rad)
-            x2 = cx + r_outer * math.cos(rad)
-            y2 = cy + r_outer * math.sin(rad)
-            tick_col = (60, 74, 98, 200) if i % 6 == 0 else (38, 48, 66, 160)
-            d.line([(x1, y1), (x2, y2)], fill=tick_col, width=max(2, s // 2))
-
-        # Track arc
-        bbox = (cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc)
-        d.arc(bbox, start=start_deg, end=start_deg + sweep_total, fill=(28, 36, 52, 255), width=6 * s)
-
-        # Active glowing arc
-        if pct > 0.5:
-            acc_rgb = _hex_to_rgb(accent_hex)
-            end_deg = start_deg + sweep_total * (pct / 100.0)
-            # Soft outer glow pass
-            d.arc(bbox, start=start_deg, end=end_deg, fill=(*acc_rgb, 60), width=11 * s)
-            # Crisp main arc
-            d.arc(bbox, start=start_deg, end=end_deg, fill=(*acc_rgb, 255), width=6 * s)
-            # Leading dot
-            end_rad = math.radians(end_deg)
-            ex = cx + r_arc * math.cos(end_rad)
-            ey = cy + r_arc * math.sin(end_rad)
-            dr = 4.5 * s
-            d.ellipse((ex - dr, ey - dr, ex + dr, ey + dr), fill=(241, 245, 249, 255))
-
-        img = img.resize((self._size, self._size), Image.Resampling.LANCZOS)
-        # Overlay crisp Tkinter text via Canvas? Even cleaner: draw directly on a Canvas!
-        self._photo = ImageTk.PhotoImage(img)
-        self.configure(image=self._photo)
-
-
-class RingGaugeCard(tk.Canvas):
-    """Combines anti-aliased PIL ring with razor-sharp native ClearType typography."""
-
-    def __init__(self, parent: tk.Widget, size: int = 166, bg: str = C_CARD) -> None:
-        super().__init__(parent, width=size, height=size, bg=bg, bd=0, highlightthickness=0)
-        self._size = size
-        self._bg_rgb = _hex_to_rgb(bg)
-        self._photo: Optional[ImageTk.PhotoImage] = None
-        self._img_id = self.create_image(size // 2, size // 2)
-        self._val_id = self.create_text(size // 2, size // 2 - 8, text="0%", fill=C_TEXT, font=("Segoe UI Semibold", 22))
-        self._unit_id = self.create_text(size // 2, size // 2 + 16, text="CPU LOAD", fill=C_TEXT_MUTED, font=("Segoe UI Semibold", 7))
-        self._sub_id = self.create_text(size // 2, size - 16, text="-- GHz · --°C", fill=C_TEXT_SUB, font=("Consolas", 8))
-        self.update_value(0.0, "CPU LOAD", "-- GHz · --°C", C_ACCENT)
-
-    def update_value(
-        self,
-        percent: float,
-        unit: str = "CPU LOAD",
-        subtext: str = "",
-        accent_hex: str = C_ACCENT,
-        center_text: Optional[str] = None,
-    ) -> None:
-        pct = max(0.0, min(100.0, percent))
-        s = 3
-        W = self._size * s
-        img = Image.new("RGBA", (W, W), (*self._bg_rgb, 255))
-        d = ImageDraw.Draw(img)
-
-        cx, cy = W / 2, W / 2
-        r_outer = W * 0.45
-        r_arc = W * 0.38
-        start_deg = 135
-        sweep_total = 270
-
-        for i in range(37):
-            deg = start_deg + (sweep_total * i / 36.0)
-            rad = math.radians(deg)
-            t_len = 6 * s if i % 6 == 0 else 3.5 * s
-            x1 = cx + (r_outer - t_len) * math.cos(rad)
-            y1 = cy + (r_outer - t_len) * math.sin(rad)
-            x2 = cx + r_outer * math.cos(rad)
-            y2 = cy + r_outer * math.sin(rad)
-            tick_col = (64, 80, 106, 210) if i % 6 == 0 else (36, 46, 64, 150)
-            d.line([(x1, y1), (x2, y2)], fill=tick_col, width=max(2, s // 2))
-
-        bbox = (cx - r_arc, cy - r_arc, cx + r_arc, cy + r_arc)
-        d.arc(bbox, start=start_deg, end=start_deg + sweep_total, fill=(26, 34, 49, 255), width=5 * s)
-
-        if pct > 0.5:
-            acc_rgb = _hex_to_rgb(accent_hex)
-            end_deg = start_deg + sweep_total * (pct / 100.0)
-            d.arc(bbox, start=start_deg, end=end_deg, fill=(*acc_rgb, 55), width=10 * s)
-            d.arc(bbox, start=start_deg, end=end_deg, fill=(*acc_rgb, 255), width=5 * s)
-            end_rad = math.radians(end_deg)
-            ex = cx + r_arc * math.cos(end_rad)
-            ey = cy + r_arc * math.sin(end_rad)
-            dr = 4.2 * s
-            d.ellipse((ex - dr, ey - dr, ex + dr, ey + dr), fill=(241, 245, 249, 255))
-
-        img = img.resize((self._size, self._size), Image.Resampling.LANCZOS)
-        self._photo = ImageTk.PhotoImage(img)
-        self.itemconfigure(self._img_id, image=self._photo)
-        self.itemconfigure(self._val_id, text=center_text if center_text is not None else f"{pct:.0f}%")
-        self.itemconfigure(self._unit_id, text=unit)
-        self.itemconfigure(self._sub_id, text=subtext, fill=accent_hex if "°C" in subtext and accent_hex != C_ACCENT else C_TEXT_SUB)
-
-
-class AreaPulseChart(tk.Canvas):
-    """Smooth anti-aliased area sparkline chart with real alpha vertical gradient fill."""
-
-    def __init__(
-        self,
-        parent: tk.Widget,
-        height: int = 210,
-        maxlen: int = 60,
-        bg: str = C_CARD,
-    ) -> None:
-        super().__init__(parent, height=height, bg=bg, bd=0, highlightthickness=0)
-        self._bg_rgb = _hex_to_rgb(bg)
-        self._primary: Deque[float] = deque(maxlen=maxlen)
-        self._secondary: Deque[float] = deque(maxlen=maxlen)
-        self._max_y = 100.0
-        self._primary_color = C_ACCENT
-        self._secondary_color = "#64748B"
-        self._unit_suffix = "%"
-        self._empty_msg = "Sampling live telemetry..."
-        self._photo: Optional[ImageTk.PhotoImage] = None
-        self._img_id = self.create_image(0, 0, anchor="nw")
-        self.bind("<Configure>", lambda _e: self.redraw())
-
-    def configure_series(
-        self,
-        max_y: float = 100.0,
-        primary_color: str = C_ACCENT,
-        secondary_color: str = "#64748B",
-        unit_suffix: str = "%",
-        empty_msg: str = "Sampling live telemetry...",
-    ) -> None:
-        self._max_y = max(10.0, max_y)
-        self._primary_color = primary_color
-        self._secondary_color = secondary_color
-        self._unit_suffix = unit_suffix
-        self._empty_msg = empty_msg
-        self.redraw()
-
-    def push(self, primary_val: float, secondary_val: Optional[float] = None) -> None:
-        self._primary.append(max(0.0, primary_val))
-        if secondary_val is not None:
-            self._secondary.append(max(0.0, secondary_val))
-        self.redraw()
-
-    def clear(self) -> None:
-        self._primary.clear()
-        self._secondary.clear()
-        self.redraw()
-
-    def redraw(self) -> None:
-        w = max(self.winfo_width(), 360)
-        h = max(self.winfo_height(), 160)
-        pad_l, pad_r, pad_t, pad_b = 40, 12, 14, 24
-        pw = max(20, w - pad_l - pad_r)
-        ph = max(20, h - pad_t - pad_b)
-
-        s = 2  # 2x supersample for buttery anti-aliased lines
-        W, H = w * s, h * s
-        img = Image.new("RGBA", (W, H), (*self._bg_rgb, 255))
-        d = ImageDraw.Draw(img)
-
-        max_y = max(self._max_y, max(self._primary, default=0.0) * 1.12)
-
-        # Horizontal hairline grid
-        for frac in (0.0, 0.33, 0.66, 1.0):
-            y = int((pad_t + ph * (1.0 - frac)) * s)
-            d.line([(pad_l * s, y), ((w - pad_r) * s, y)], fill=(28, 36, 52, 160), width=1)
-
-        def _build_pts(series: Deque[float]) -> List[Tuple[float, float]]:
-            if len(series) < 2:
-                return []
-            step = (pw * s) / max(1, series.maxlen - 1)
-            start_x = pad_l * s + (series.maxlen - len(series)) * step
-            pts = []
-            for idx, val in enumerate(series):
-                x = start_x + idx * step
-                y = (pad_t + ph * (1.0 - min(val, max_y) / max_y)) * s
-                pts.append((x, y))
-            return pts
-
-        # Secondary subtle dashed/thin curve (e.g. RAM % or 1% Low)
-        sec_pts = _build_pts(self._secondary)
-        if len(sec_pts) >= 2:
-            sr, sg, sb = _hex_to_rgb(self._secondary_color)
-            d.line(sec_pts, fill=(sr, sg, sb, 130), width=max(2, s))
-
-        # Primary gradient-filled area + luminous line
-        pri_pts = _build_pts(self._primary)
-        if len(pri_pts) >= 2:
-            pr, pg, pb = _hex_to_rgb(self._primary_color)
-            # Build alpha gradient mask for polygon fill
-            grad = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            gd = ImageDraw.Draw(grad)
-            top_y = int(min(p[1] for p in pri_pts))
-            bot_y = int((pad_t + ph) * s)
-            span = max(1, bot_y - top_y)
-            for y_row in range(top_y, bot_y + 1, 2):
-                t = 1.0 - (y_row - top_y) / span
-                alpha = int(78 * (t ** 1.4))
-                gd.line([(pad_l * s, y_row), ((w - pad_r) * s, y_row)], fill=(pr, pg, pb, alpha), width=2)
-
-            mask = Image.new("L", (W, H), 0)
-            md = ImageDraw.Draw(mask)
-            poly = [(pri_pts[0][0], bot_y)] + pri_pts + [(pri_pts[-1][0], bot_y)]
-            md.polygon(poly, fill=255)
-            img.paste(grad, (0, 0), mask)
-
-            # Soft glow stroke + crisp core line
-            d = ImageDraw.Draw(img)
-            d.line(pri_pts, fill=(pr, pg, pb, 75), width=max(5, s * 3), joint="curve")
-            d.line(pri_pts, fill=(pr, pg, pb, 255), width=max(2, int(s * 1.3)), joint="curve")
-            # Bright terminal dot
-            lx, ly = pri_pts[-1]
-            dr = 3.5 * s
-            d.ellipse((lx - dr, ly - dr, lx + dr, ly + dr), fill=(241, 245, 249, 255), outline=(pr, pg, pb, 255))
-
-        img = img.resize((w, h), Image.Resampling.LANCZOS)
-        self._photo = ImageTk.PhotoImage(img)
-        self.delete("overlay")
-        self.itemconfigure(self._img_id, image=self._photo)
-
-        # Crisp ClearType axis labels on Canvas
-        for frac in (0.0, 0.33, 0.66, 1.0):
-            y = pad_t + ph * (1.0 - frac)
-            lbl = f"{int(round(max_y * frac))}"
-            self.create_text(pad_l - 8, y, text=lbl, anchor="e", fill=C_TEXT_MUTED, font=("Consolas", 8), tags="overlay")
-
-        self.create_text(pad_l, h - 8, text="60 s", anchor="w", fill=C_TEXT_MUTED, font=("Consolas", 8), tags="overlay")
-        self.create_text(w - pad_r, h - 8, text="now", anchor="e", fill=C_TEXT_MUTED, font=("Consolas", 8), tags="overlay")
-
-        if len(self._primary) < 2:
-            self.create_text(
-                pad_l + pw / 2,
-                pad_t + ph / 2,
-                text=self._empty_msg,
-                fill=C_TEXT_MUTED,
-                font=("Segoe UI", 9),
-                tags="overlay",
-            )
-
-
-class CoreMapWidget(tk.Canvas):
-    """Visual map of P-Cores vs E-Cores with active pinned affinity highlighting."""
-
-    def __init__(self, parent: tk.Widget, height: int = 82, bg: str = C_CARD) -> None:
-        super().__init__(parent, height=height, bg=bg, bd=0, highlightthickness=0)
-        self._p_threads = 12
-        self._e_threads = 8
-        self._active_mask = 0x0FFF
-        self.bind("<Configure>", lambda _e: self.redraw())
-
-    def set_topology(self, p_threads: int, e_threads: int, active_mask: int) -> None:
-        self._p_threads = max(1, p_threads)
-        self._e_threads = max(0, e_threads)
-        self._active_mask = active_mask
-        self.redraw()
-
-    def redraw(self) -> None:
-        self.delete("all")
-        w = max(self.winfo_width(), 420)
-        total = self._p_threads + self._e_threads
-        gap = 5
-        box_w = max(24, min(42, (w - gap * (total - 1) - 8) // max(1, total)))
-        y0, y1 = 22, 58
-
-        self.create_text(2, 8, text=f"P-CORES ({self._p_threads}T)", anchor="w", fill=C_ACCENT, font=("Consolas", 8, "bold"))
-        if self._e_threads > 0:
-            ex = self._p_threads * (box_w + gap) + 4
-            self.create_text(ex, 8, text=f"E-CORES ({self._e_threads}T)", anchor="w", fill=C_TEXT_MUTED, font=("Consolas", 8))
-
-        for i in range(total):
-            x0 = 2 + i * (box_w + gap) + (4 if i >= self._p_threads else 0)
-            x1 = x0 + box_w
-            is_p = i < self._p_threads
-            pinned = bool(self._active_mask & (1 << i))
-            if pinned and is_p:
-                fill, outline, fg = C_ACCENT_DIM, C_ACCENT, C_TEXT
-            elif pinned:
-                fill, outline, fg = "#262218", C_AMBER, C_AMBER
-            else:
-                fill, outline, fg = "#0B0E14", C_BORDER, C_TEXT_MUTED
-            self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=1)
-            self.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=f"T{i}", fill=fg, font=("Consolas", 8, "bold" if pinned else "normal"))
-
-        self.create_text(
-            2,
-            72,
-            text=f"Active Affinity Mask: 0x{self._active_mask:X}  •  Cyan = P-Core Pinned  •  Dim = Isolated (Zero E-Core Spillover)",
-            anchor="w",
-            fill=C_TEXT_MUTED,
-            font=("Segoe UI", 8),
-        )
-
-
-class ToggleSwitch(tk.Canvas):
-    """Crisp anti-aliased pill toggle switch replacing legacy Tk checkboxes."""
-
-    def __init__(
-        self,
-        parent: tk.Widget,
-        variable: tk.BooleanVar,
-        command: Optional[Callable[[], None]] = None,
-        bg: str = C_CARD,
-    ) -> None:
-        super().__init__(parent, width=40, height=22, bg=bg, bd=0, highlightthickness=0, cursor="hand2")
-        self._var = variable
-        self._cmd = command
-        self._bg_rgb = _hex_to_rgb(bg)
-        self._photo: Optional[ImageTk.PhotoImage] = None
-        self._img_id = self.create_image(0, 0, anchor="nw")
-        self.bind("<Button-1>", self._toggle)
-        self._var.trace_add("write", lambda *_: self._draw())
-        self._draw()
-
-    def _toggle(self, _e=None) -> None:
-        self._var.set(not self._var.get())
-        if self._cmd:
-            self._cmd()
-
-    def _draw(self) -> None:
-        on = bool(self._var.get())
-        w, h, s = 40, 22, 3
-        W, H = w * s, h * s
-        img = Image.new("RGBA", (W, H), (*self._bg_rgb, 255))
-        d = ImageDraw.Draw(img)
-        track_col = (*_hex_to_rgb(C_ACCENT), 255) if on else (28, 36, 52, 255)
-        border_col = (*_hex_to_rgb(C_ACCENT), 255) if on else (48, 60, 82, 255)
-        d.rounded_rectangle((s, s, W - s, H - s), radius=(H - 2 * s) // 2, fill=track_col, outline=border_col, width=s)
-        pad = 3 * s
-        kd = H - 2 * pad
-        kx = (W - pad - kd) if on else pad
-        knob_col = (8, 12, 18, 255) if on else (148, 163, 184, 255)
-        d.ellipse((kx, pad, kx + kd, pad + kd), fill=knob_col)
-        img = img.resize((w, h), Image.Resampling.LANCZOS)
-        self._photo = ImageTk.PhotoImage(img)
-        self.itemconfigure(self._img_id, image=self._photo)
+        try:
+            w = float(self.canvas.winfo_width())
+            h = float(self.canvas.winfo_height())
+        except tk.TclError:
+            self._running = False
+            return
+
+        if w > 30 and h > 30:
+            if not self._nodes:
+                self._init_nodes(w, h)
+            bx1, by1, bx2, by2 = self.bounds_frac
+            x_lo, x_hi = w * bx1, w * bx2
+            y_lo, y_hi = h * by1, h * by2
+
+            self.canvas.delete("ambient")
+            for n in self._nodes:
+                if self._mouse_inside:
+                    dx = self._mouse_x - n[0]
+                    dy = self._mouse_y - n[1]
+                    dist = math.hypot(dx, dy)
+                    if 12.0 < dist < self.cursor_radius:
+                        pull = (1.0 - dist / self.cursor_radius) * 0.05
+                        n[2] += (dx / dist) * pull
+                        n[3] += (dy / dist) * pull
+                spd = math.hypot(n[2], n[3])
+                max_s = self.speed * 2.2
+                if spd > max_s:
+                    n[2] = n[2] / spd * max_s
+                    n[3] = n[3] / spd * max_s
+                n[0] += n[2]
+                n[1] += n[3]
+                if n[0] < x_lo or n[0] > x_hi:
+                    n[2] *= -1
+                    n[0] = max(x_lo, min(x_hi, n[0]))
+                if n[1] < y_lo or n[1] > y_hi:
+                    n[3] *= -1
+                    n[1] = max(y_lo, min(y_hi, n[1]))
+
+            # Subtle node-to-node links
+            n_len = len(self._nodes)
+            for i in range(n_len):
+                x1, y1 = self._nodes[i][0], self._nodes[i][1]
+                for j in range(i + 1, n_len):
+                    x2, y2 = self._nodes[j][0], self._nodes[j][1]
+                    d = math.hypot(x2 - x1, y2 - y1)
+                    if d < self.max_link_dist:
+                        t = (1.0 - d / self.max_link_dist) * 0.28
+                        col = _blend(self.bg_hex, ACCENT, t)
+                        self.canvas.create_line(x1, y1, x2, y2, fill=col, width=1, tags="ambient")
+
+            # Cursor interactive links
+            if self._mouse_inside:
+                for n in self._nodes:
+                    d = math.hypot(self._mouse_x - n[0], self._mouse_y - n[1])
+                    if d < self.cursor_radius:
+                        t = (1.0 - d / self.cursor_radius) * 0.65
+                        col = _blend(self.bg_hex, ACCENT, t)
+                        self.canvas.create_line(self._mouse_x, self._mouse_y, n[0], n[1], fill=col, width=1.1, tags="ambient")
+
+            # Nodes
+            for n in self._nodes:
+                r = n[4]
+                near = self._mouse_inside and math.hypot(self._mouse_x - n[0], self._mouse_y - n[1]) < self.cursor_radius
+                col = ACCENT if near else _blend(self.bg_hex, ACCENT, 0.45)
+                self.canvas.create_oval(n[0] - r, n[1] - r, n[0] + r, n[1] + r, fill=col, outline="", tags="ambient")
+
+            # Click ripples
+            alive: List[List[float]] = []
+            for rp in self._ripples:
+                rp[2] += 3.2
+                rp[3] -= 0.055
+                if rp[3] > 0.05:
+                    col = _blend(self.bg_hex, ACCENT, rp[3] * 0.7)
+                    self.canvas.create_oval(
+                        rp[0] - rp[2],
+                        rp[1] - rp[2],
+                        rp[0] + rp[2],
+                        rp[1] + rp[2],
+                        outline=col,
+                        width=1.2,
+                        tags="ambient",
+                    )
+                    alive.append(rp)
+            self._ripples = alive
+            self.canvas.tag_lower("ambient")
+
+        self._after_id = self.canvas.after(42, self._tick)
